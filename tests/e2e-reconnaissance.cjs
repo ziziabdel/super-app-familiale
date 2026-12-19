@@ -112,7 +112,7 @@ async function photo(browser, file, html, size = { width: 900, height: 1200 }) {
     assert.equal(await page.getByLabel('Numéro').inputValue(), '18AB12345');
     assert.equal(await page.getByLabel("Date d'expiration").inputValue(), '2032-06-14');
     assert.equal(await page.getByLabel('Date de délivrance').inputValue(), '2022-06-15');
-    const owner = await page.getByLabel('Titulaire').evaluate((s) => s.options[s.selectedIndex].text);
+    const owner = await page.getByLabel('Personne concernée').evaluate((s) => s.options[s.selectedIndex].text);
     assert.equal(owner, 'Anna');
     await page.screenshot({ path: path.join(SHOTS, '31-reconnaissance-rempli.png'), fullPage: true });
     step('formulaire pré-rempli : type, titulaire, numéro, dates');
@@ -132,7 +132,7 @@ async function photo(browser, file, html, size = { width: 900, height: 1200 }) {
     await page.getByRole('button', { name: 'Valider et remplir' }).click();
     assert.equal(await page.getByLabel('Type de document').inputValue(), 'permis');
     assert.equal(await page.getByLabel("Date d'expiration").inputValue(), '2034-07-05');
-    const owner2 = await page.getByLabel('Titulaire').evaluate((s) => s.options[s.selectedIndex].text);
+    const owner2 = await page.getByLabel('Personne concernée').evaluate((s) => s.options[s.selectedIndex].text);
     assert.equal(owner2, 'Karim');
     step('permis reconnu par ses mots-clés, dates 4a / 4b et titulaire');
 

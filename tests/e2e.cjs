@@ -73,7 +73,7 @@ function isoIn(days) {
     // 4. Un second document sans date, pour le titulaire Léa
     await page.goto(`${BASE}#/doc/new?module=identite`);
     await page.getByLabel('Type de document').selectOption('naissance');
-    await page.getByLabel('Titulaire').selectOption({ label: 'Léa' });
+    await page.getByLabel('Personne concernée').selectOption({ label: 'Léa' });
     await page.getByLabel('Visible par').selectOption({ label: 'Parents' });
     await page.getByRole('button', { name: 'Enregistrer' }).click();
     await page.getByRole('heading', { name: 'Acte de naissance' }).waitFor();

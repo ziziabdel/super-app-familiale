@@ -219,6 +219,19 @@ const TYPE_KEYWORDS = [
   ['electorale', /CARTE ELECTORALE|LISTE ELECTORALE/],
 ];
 
+// Les mêmes, en expressions tolérantes aux fautes de lecture.
+const TYPE_PHRASES = [
+  ['passeport', ['PASSEPORT', 'PASSPORT']],
+  ['sejour', ['TITRE DE SEJOUR', 'CARTE DE RESIDENT', 'CARTE DE SEJOUR', 'RESIDENCE PERMIT']],
+  ['cni', ['CARTE NATIONALE D IDENTITE', 'CARTE D IDENTITE', 'IDENTITY CARD']],
+  ['permis', ['PERMIS DE CONDUIRE', 'DRIVING LICENCE']],
+  ['livret', ['LIVRET DE FAMILLE']],
+  ['mariage', ['ACTE DE MARIAGE']],
+  ['naissance', ['ACTE DE NAISSANCE']],
+  ['vitale', ['CARTE VITALE']],
+  ['electorale', ['CARTE ELECTORALE']],
+];
+
 // Documents prévus dans d'autres espaces (pas encore disponibles) : on donne un intitulé.
 const OTHER_KEYWORDS = [
   ['Avis d’impôt', 'Finances et impôts', /AVIS D.?IMPOT|IMPOT SUR LE REVENU|AVIS DE TAXE/],
@@ -227,7 +240,6 @@ const OTHER_KEYWORDS = [
   ['Contrat', 'Contrats et abonnements', /\bCONTRAT\b/],
   ['Attestation d’assurance', 'Assurances et protection sociale', /ATTESTATION D.?ASSURANCE|ASSURANCE HABITATION|RESPONSABILITE CIVILE/],
   ['Carte grise', 'Véhicules', /CERTIFICAT D.?IMMATRICULATION|CARTE GRISE/],
-  ['Ordonnance', 'Santé', /\bORDONNANCE\b/],
   ['Quittance de loyer', 'Logement et propriété', /QUITTANCE DE LOYER|\bBAIL\b/],
   ['Attestation de droits', 'Assurances et protection sociale', /ASSURANCE MALADIE|ATTESTATION DE DROITS/],
 ];
@@ -271,20 +283,284 @@ function numberFromText(T, type) {
   return m && /\d/.test(m[1]) ? m[1] : '';
 }
 
+// ---------- Recherche tolérante aux fautes de lecture ----------
+
+// Distance d'édition (Levenshtein), arrêtée dès qu'elle dépasse max.
+function editDistance(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let best = i;
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (cur[j] < best) best = cur[j];
+    }
+    if (best > max) return max + 1;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+const allowedErrors = (len) => (len <= 4 ? 0 : len <= 8 ? 1 : len <= 14 ? 2 : 3);
+
+// Index des mots du texte (lettres et chiffres), pour chercher des expressions.
+export function wordIndex(T) {
+  const words = T.split(/[^A-Z0-9]+/).filter(Boolean).slice(0, 2500);
+  return { words, joined: ` ${words.join(' ')} `, set: new Set(words) };
+}
+
+// L'expression est-elle présente, à quelques fautes d'OCR près ?
+// Les mots peuvent aussi avoir été collés ou coupés par la lecture.
+export function hasPhrase(idx, phrase) {
+  const pw = norm(phrase).split(/[^A-Z0-9]+/).filter(Boolean);
+  if (!pw.length) return false;
+  if (idx.joined.includes(` ${pw.join(' ')} `)) return true;
+  const target = pw.join('');
+  const max = allowedErrors(target.length);
+  if (max === 0) return pw.length === 1 ? idx.set.has(target) : false;
+  const { words } = idx;
+  for (let n = Math.max(1, pw.length - 1); n <= pw.length + 1; n++) {
+    for (let i = 0; i + n <= words.length; i++) {
+      let cand = words[i];
+      for (let k = 1; k < n; k++) cand += words[i + k];
+      if (Math.abs(cand.length - target.length) > max) continue;
+      if (editDistance(cand, target, max) <= max) return true;
+    }
+  }
+  return false;
+}
+
+// ---------- Documents de santé ----------
+
+// [type, mots forts (3 points), mots d'appoint (1 point)]
+const HEALTH_RULES = [
+  ['ordonnance', ['ORDONNANCE', 'ORDONNANCE BIZONE', 'PRESCRIPTION MEDICALE'], ['QSP', 'POSOLOGIE', 'COMPRIME', 'COMPRIMES', 'GELULE', 'GELULES', 'PAR JOUR', 'MATIN MIDI SOIR', 'RENOUVELABLE', 'SACHET', 'AMPOULE', 'PHARMACIEN']],
+  ['analyses', ['LABORATOIRE D ANALYSES', 'BIOLOGIE MEDICALE', 'COMPTE RENDU D ANALYSES', 'RESULTATS D ANALYSES', 'HEMOGRAMME', 'NUMERATION FORMULE SANGUINE', 'BIOCHIMIE'], ['GLYCEMIE', 'CHOLESTEROL', 'CREATININE', 'HEMOGLOBINE', 'LEUCOCYTES', 'PLAQUETTES', 'TRIGLYCERIDES', 'VALEURS DE REFERENCE', 'ANTERIORITES', 'PRELEVEMENT', 'HBA1C', 'TSH', 'FERRITINE', 'CRP', 'BIOLOGISTE', 'HEMATIES']],
+  ['imagerie', ['RADIOLOGIE', 'IMAGERIE MEDICALE', 'ECHOGRAPHIE', 'RADIOGRAPHIE', 'IRM', 'TOMODENSITOMETRIE', 'MAMMOGRAPHIE', 'SCINTIGRAPHIE', 'DOPPLER', 'RADIOLOGUE', 'SCANNER THORACIQUE', 'SCANNER ABDOMINAL'], ['INCIDENCE', 'CLICHE', 'CLICHES', 'COUPES', 'INJECTION', 'PRODUIT DE CONTRASTE', 'SCANNER']],
+  ['hospitalisation', ['COMPTE RENDU D HOSPITALISATION', 'LETTRE DE SORTIE', 'COMPTE RENDU DE SORTIE', 'BULLETIN DE SITUATION', 'BULLETIN D HOSPITALISATION'], ['HOSPITALISE', 'HOSPITALISEE', 'HOSPITALISATION', 'MOTIF D HOSPITALISATION', 'DATE D ENTREE', 'DATE DE SORTIE', 'TRAITEMENT DE SORTIE', 'HISTOIRE DE LA MALADIE', 'SERVICE DE']],
+  ['operatoire', ['COMPTE RENDU OPERATOIRE', 'PROTOCOLE OPERATOIRE'], ['INTERVENTION', 'ANESTHESIE', 'CHIRURGIEN', 'BLOC OPERATOIRE', 'INCISION']],
+  ['consultation', ['COMPTE RENDU DE CONSULTATION', 'CHER CONFRERE', 'CHERE CONSOEUR', 'CHER AMI', 'CONFRATERNELLEMENT'], ['CONSULTATION', 'EXAMEN CLINIQUE', 'CONDUITE A TENIR', 'ANTECEDENTS', 'JE VOIS', 'J AI VU']],
+  ['certificat', ['CERTIFICAT MEDICAL', 'CERTIFIE AVOIR EXAMINE'], ['APTITUDE', 'CONTRE INDICATION', 'POUR SERVIR ET VALOIR', 'CERTIFIE']],
+  ['vaccination', ['CARNET DE VACCINATION', 'CERTIFICAT DE VACCINATION', 'VACCINATION'], ['VACCIN', 'RAPPEL', 'DOSE']],
+  ['arret', ['ARRET DE TRAVAIL', 'AVIS D ARRET DE TRAVAIL'], ['PROLONGATION', 'SORTIES AUTORISEES', 'EMPLOYEUR']],
+  ['mutuelle', ['MUTUELLE', 'COMPLEMENTAIRE SANTE', 'TIERS PAYANT', 'ORGANISME COMPLEMENTAIRE'], ['ADHERENT', 'BENEFICIAIRES', 'AMC', 'GARANTIES']],
+  ['soins', ['FEUILLE DE SOINS', 'NOTE D HONORAIRES', 'FACTURE'], ['HONORAIRES', 'MONTANT', 'TOTAL', 'TTC', 'PART OBLIGATOIRE', 'RESTE A CHARGE', 'REGLE']],
+];
+
+// Mots qui signalent un document médical, quel qu'il soit.
+const HEALTH_CONTEXT = ['DOCTEUR', 'MEDECIN', 'PATIENT', 'PATIENTE', 'HOPITAL', 'CENTRE HOSPITALIER', 'CHU', 'CLINIQUE', 'CABINET MEDICAL', 'RPPS', 'ADELI', 'FINESS', 'SECURITE SOCIALE', 'ASSURANCE MALADIE', 'PHARMACIE', 'MEDICAL', 'MEDICALE', 'DIAGNOSTIC', 'TRAITEMENT', 'PRESCRIPTION', 'MALADIE', 'SANTE', 'SPECIALISTE', 'CARDIOLOGIE', 'PNEUMOLOGIE', 'GASTRO', 'NEUROLOGIE', 'ONCOLOGIE', 'URGENCES'];
+
+// Intitulés plus précis quand l'examen est nommé.
+const IMAGING_NAMES = [['ECHOGRAPHIE', 'Échographie'], ['IRM', 'IRM'], ['MAMMOGRAPHIE', 'Mammographie'], ['SCINTIGRAPHIE', 'Scintigraphie'], ['DOPPLER', 'Doppler'], ['TOMODENSITOMETRIE', 'Scanner'], ['SCANNER', 'Scanner'], ['RADIOGRAPHIE', 'Radiographie'], ['RADIOLOGIE', 'Radiographie']];
+
+const HEALTH_LABELS = {
+  ordonnance: 'Ordonnance',
+  analyses: "Résultats d'analyses",
+  imagerie: 'Imagerie',
+  hospitalisation: "Compte rendu d'hospitalisation",
+  operatoire: 'Compte rendu opératoire',
+  consultation: 'Compte rendu de consultation',
+  certificat: 'Certificat médical',
+  vaccination: 'Vaccination',
+  arret: 'Arrêt de travail',
+  mutuelle: 'Mutuelle',
+  soins: 'Feuille de soins',
+  sante_autre: 'Document médical',
+};
+
+// Renvoie { type, score, context } ou null si le texte n'a rien de médical.
+export function healthType(idx) {
+  const context = HEALTH_CONTEXT.filter((w) => hasPhrase(idx, w)).length + (/\bDR\b/.test(idx.joined) ? 1 : 0);
+  let best = null;
+  for (const [type, strong, weak] of HEALTH_RULES) {
+    const strongHits = strong.filter((w) => hasPhrase(idx, w)).length;
+    const weakHits = weak.filter((w) => hasPhrase(idx, w)).length;
+    let score = strongHits * 3 + Math.min(weakHits, 4);
+    if (type === 'soins' && context === 0) score = 0; // une facture n'est médicale qu'en contexte médical
+    if (!best || score > best.score) best = { type, score };
+  }
+  if (best && best.score >= 3 && (best.score >= 4 || context >= 1)) return { ...best, context };
+  if (context >= 3) return { type: best && best.score >= 2 ? best.type : 'sante_autre', score: best?.score ?? 0, context };
+  return null;
+}
+
+// ---------- Personnes, médecin, établissement ----------
+
+const NAME_STOP = new Set(['MEDECINE', 'GENERALE', 'RADIOLOGUE', 'CARDIOLOGUE', 'PEDIATRE', 'GENERALISTE', 'SPECIALISTE', 'NE', 'NEE', 'LE', 'LA', 'AGE', 'AGEE', 'DATE', 'DOSSIER', 'IPP', 'SEXE', 'ANS', 'TEL', 'ADRESSE', 'DOCTEUR', 'DR', 'MONSIEUR', 'MADAME', 'MME', 'MR', 'M', 'MLLE', 'EST', 'A', 'AU', 'POUR', 'PATIENT', 'PATIENTE', 'NOM', 'PRENOM', 'PRENOMS', 'NUMERO', 'N', 'SECU', 'SS', 'INS', 'MEDECIN', 'SERVICE', 'ET', 'QUI', 'VU', 'EN', 'CONSULTATION', 'MERCI', 'CHER', 'CHERE', 'CONFRERE']);
+const PARTICLES = new Set(['DE', 'DU', 'DES', 'D', 'EL', 'AL', 'BEN', 'BENT', 'VAN', 'VON', 'LE']);
+
+const titleCase = (s) =>
+  s
+    .toLowerCase()
+    .replace(/(^|[\s'-])(\p{L})/gu, (_, sep, ch) => sep + ch.toUpperCase())
+    .replace(/\b(De|Du|Des|D)\b(?=\s)/g, (w) => w.toLowerCase());
+
+// Nettoie un nom capté après un libellé : s'arrête aux mots qui n'en font pas partie.
+function cleanName(raw) {
+  const out = [];
+  for (const w of raw.split(/\s+/).filter(Boolean)) {
+    const word = w.replace(/^[-']+|[-']+$/g, '');
+    if (!word) continue;
+    if (NAME_STOP.has(word) && !(PARTICLES.has(word) && out.length)) {
+      if (out.length) break;
+      continue;
+    }
+    if (word.length < 2 && !PARTICLES.has(word)) break;
+    out.push(word);
+    if (out.length >= 4) break;
+  }
+  while (out.length && PARTICLES.has(out[out.length - 1])) out.pop();
+  const name = out.join(' ');
+  return name.replace(/[^A-Z]/g, '').length >= 3 ? name : '';
+}
+
+const NAME_CHARS = "[A-Z][A-Z'\\- ]{1,45}";
+const CIVILITY = '(?:MONSIEUR|MADAME|MADEMOISELLE|MLLE|MME|MR|M)\\.?';
+
+// Caractères que l'OCR confond avec des lettres à l'intérieur des mots : ZIZ| → ZIZI, C0LIN → COLIN.
+export function fixLetters(T) {
+  return T.replace(/([A-Z])[|!](?=[A-Z\s'-]|$)/gm, '$1I')
+    .replace(/([A-Z]{2})1(?=[\s'-]|$)/gm, '$1I')
+    .replace(/([A-Z])[|!1]([A-Z])/g, '$1I$2')
+    .replace(/([A-Z])0([A-Z])/g, '$1O$2');
+}
+
+// Personne concernée par le document (patient, titulaire).
+export function personFromText(T) {
+  const lines = fixLetters(T).split('\n');
+  const tryRe = (re) => {
+    for (const line of lines) {
+      const m = re.exec(line);
+      if (m) {
+        const n = cleanName(m[1]);
+        if (n) return n;
+      }
+    }
+    return '';
+  };
+  // 1. « Patient : Mme DUPONT Marie »
+  let name = tryRe(new RegExp(`\\bPATIENT(?:E)?\\s*(?:NOM)?\\s*(?:[:\\-]\\s*(?:${CIVILITY}\\s+)?|${CIVILITY}\\s+)(${NAME_CHARS})`));
+  // 2. « Nom : DUPONT » + « Prénom : Marie »
+  if (!name) {
+    const nom = tryRe(new RegExp(`\\bNOM(?:\\s+(?:DE NAISSANCE|D.?USAGE|DE FAMILLE|PATIENT))?\\s*(?:\\/\\s*SURNAME)?\\s*[:\\-]\\s*(${NAME_CHARS})`));
+    const prenom = tryRe(new RegExp(`\\bPRENOMS?\\s*(?:\\/\\s*GIVEN NAMES?)?\\s*[:\\-]\\s*(${NAME_CHARS})`));
+    name = [nom, prenom].filter(Boolean).join(' ');
+  }
+  // 3. Civilité suivie d'un nom, hors formules de politesse et hors médecin.
+  if (!name) {
+    const re = new RegExp(`(?:^|[^A-Z])${CIVILITY}\\s+(${NAME_CHARS})`);
+    for (const line of lines) {
+      if (/MADAME\s*,?\s*MONSIEUR|MONSIEUR\s*,?\s*MADAME|\bCHERE?\b/.test(line)) continue;
+      const m = re.exec(line);
+      if (!m || /^(?:LE |LA )?(?:DR|DOCTEUR|PR|PROFESSEUR)\b/.test(m[1])) continue;
+      const n = cleanName(m[1]);
+      if (n) {
+        name = n;
+        break;
+      }
+    }
+  }
+  return name ? titleCase(name) : '';
+}
+
+// Redonne aux mots d'un nom leurs accents, tels qu'ils figurent dans le texte d'origine.
+export function withAccents(name, original) {
+  if (!name) return '';
+  const words = new Map();
+  for (const w of String(original).split(/[^\p{L}'-]+/u)) if (w) words.set(norm(w), w);
+  return name
+    .split(' ')
+    .map((part) => {
+      const found = words.get(norm(part));
+      return found && found !== found.toUpperCase() ? found[0].toUpperCase() + found.slice(1).toLowerCase() : found && /[^\x00-\x7F]/.test(found) ? titleCase(found) : part;
+    })
+    .join(' ');
+}
+
+export function doctorFromText(T) {
+  T = fixLetters(T);
+  const m = /\b(?:DR|DOCTEUR|PR|PROFESSEUR)[ .]*[ ]([A-Z][A-Z'\-]*\.?(?:[ ]+[A-Z][A-Z'\-]+){0,2})/.exec(T);
+  if (!m) return '';
+  const n = cleanName(m[1]);
+  return n ? `Dr ${titleCase(n)}` : '';
+}
+
+export function facilityFromText(T) {
+  const m = /\b((?:CENTRE HOSPITALIER(?: UNIVERSITAIRE)?|HOPITAL|CHU|CHR|POLYCLINIQUE|CLINIQUE|LABORATOIRE|CABINET(?: MEDICAL| DE RADIOLOGIE)?|CENTRE D.?IMAGERIE(?: MEDICALE)?|CENTRE MEDICAL|MAISON DE SANTE)(?:[ \-'][A-Z][A-Z'\-]*){0,4})/.exec(T);
+  if (!m) return '';
+  return titleCase(m[1].trim()).replace(/\bChu\b/, 'CHU').replace(/\bChr\b/, 'CHR');
+}
+
+const MONTHS = ['JANVIER', 'FEVRIER', 'MARS', 'AVRIL', 'MAI', 'JUIN', 'JUILLET', 'AOUT', 'SEPTEMBRE', 'OCTOBRE', 'NOVEMBRE', 'DECEMBRE'];
+const MONTH_RE = new RegExp(`\\b(\\d{1,2})(?:ER)?\\s+(${MONTHS.join('|')})\\s+((?:19|20)\\d{2})\\b`);
+
+// Toutes les dates du texte, dans l'ordre : chiffres (12/03/2024) ou en toutes lettres (12 mars 2024).
+function allDates(T) {
+  const out = [];
+  const reNum = new RegExp(DATE_RE.source, 'g');
+  let m;
+  while ((m = reNum.exec(T))) {
+    const iso = toISO(m);
+    if (iso) out.push({ iso, at: m.index });
+  }
+  const reTxt = new RegExp(MONTH_RE.source, 'g');
+  while ((m = reTxt.exec(T))) {
+    const iso = toISO([m[0], m[1], String(MONTHS.indexOf(m[2]) + 1), m[3]]);
+    if (iso) out.push({ iso, at: m.index });
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+function birthDateFromText(T) {
+  const re = new RegExp(`(?:NE\\(?E?\\)?|NEE)\\s+LE|DATE DE NAISSANCE|D\\.?\\s?N\\.?\\s*:`);
+  const m = re.exec(T);
+  if (!m) return '';
+  return allDates(T.slice(m.index, m.index + 60))[0]?.iso ?? '';
+}
+
+// Date du document : après un libellé (« le », « fait le », « date de l'examen »…), sinon
+// la première date plausible qui n'est pas la date de naissance.
+function documentDate(T, birth, now = new Date()) {
+  const today = now.toISOString().slice(0, 10);
+  const ok = (iso) => iso && iso !== birth && iso <= today && iso >= '1950-01-01';
+  const labels = /DATE DE L.?EXAMEN|DATE DU PRELEVEMENT|PRELEVE LE|DATE DE SORTIE|DATE DE CONSULTATION|FAIT A [A-Z' -]{2,30}LE|FAIT LE|EDITE LE|\bLE\b/g;
+  let m;
+  while ((m = labels.exec(T))) {
+    const d = allDates(T.slice(m.index, m.index + 45))[0];
+    if (d && d.at <= 30 && ok(d.iso)) return d.iso;
+  }
+  return allDates(T).find((d) => ok(d.iso))?.iso ?? '';
+}
+
 // ---------- Titulaire ----------
 
 const tokens = (s) => norm(s).split(/[^A-Z]+/).filter((t) => t.length >= 2);
 
 // members : [{ id, name }]. Renvoie l'identifiant si un seul membre correspond.
+// On compare tous les mots du nom ; un mot porté par plusieurs membres (le nom de
+// famille commun) ne suffit pas à lui seul à désigner quelqu'un.
 export function matchMember(members, { givenNames = '', surname = '', text = '' } = {}) {
   const wanted = new Set([...tokens(givenNames), ...tokens(surname)]);
-  const textTokens = new Set(tokens(text));
-  const hits = members.filter((m) => {
-    const first = tokens(m.name)[0];
-    if (!first) return false;
-    return wanted.size ? wanted.has(first) : textTokens.has(first);
-  });
-  return hits.length === 1 ? hits[0].id : null;
+  const pool = wanted.size ? wanted : new Set(tokens(text));
+  const info = members.map((m) => ({ m, toks: [...new Set(tokens(m.name))] })).filter((x) => x.toks.length);
+  const count = new Map();
+  for (const { toks } of info) for (const t of toks) count.set(t, (count.get(t) ?? 0) + 1);
+  const scored = info
+    .map(({ m, toks }) => {
+      const hits = toks.filter((t) => pool.has(t));
+      return { m, full: hits.length === toks.length, hits: hits.length, distinctive: hits.some((t) => count.get(t) === 1) };
+    })
+    .filter((x) => x.hits);
+  const full = scored.filter((x) => x.full && (x.distinctive || wanted.size));
+  if (full.length === 1) return full[0].m.id;
+  if (full.length > 1) {
+    const top = Math.max(...full.map((x) => x.hits));
+    const best = full.filter((x) => x.hits === top);
+    return best.length === 1 ? best[0].m.id : null;
+  }
+  const dist = scored.filter((x) => x.distinctive);
+  return dist.length === 1 ? dist[0].m.id : null;
 }
 
 // ---------- Synthèse ----------
@@ -304,6 +580,7 @@ export function analyzeTexts(texts, members = []) {
     const { issueDate } = datesFromText(T, type);
     return {
       type,
+      module: 'identite',
       confidence: mrz.valid ? 'sure' : 'probable',
       source: 'mrz',
       number: mrz.number,
@@ -317,17 +594,48 @@ export function analyzeTexts(texts, members = []) {
     };
   }
 
-  if (kw) {
-    const { issueDate, expiryDate } = datesFromText(T, kw);
+  const idx = wordIndex(T);
+  const health = healthType(idx);
+  const kwFuzzy = kw ?? TYPE_PHRASES.find(([, list]) => list.some((p) => hasPhrase(idx, p)))?.[0] ?? null;
+  const holder = withAccents(personFromText(T), all);
+  const owner = () => (holder ? matchMember(members, { givenNames: holder }) : null) ?? matchMember(members, { text: all });
+
+  // Un document clairement médical l'emporte sur une simple mention (« carte Vitale »…).
+  if (health && (!kwFuzzy || (health.score >= 3 && health.context >= 2))) {
+    const birthDate = birthDateFromText(T);
+    const doctor = withAccents(doctorFromText(T), all);
+    const facility = facilityFromText(T);
+    let label = HEALTH_LABELS[health.type];
+    if (health.type === 'imagerie') label = IMAGING_NAMES.find(([w]) => hasPhrase(idx, w))?.[1] ?? label;
+    const who = doctor || facility;
     return {
-      type: kw,
+      type: health.type,
+      module: 'sante',
       confidence: 'probable',
       source: 'texte',
-      number: numberFromText(T, kw),
-      holderName: '',
+      titleHint: who ? `${label} – ${who}` : label,
+      issuer: who,
+      number: '',
+      holderName: holder,
+      birthDate,
+      issueDate: documentDate(T, birthDate),
+      expiryDate: '',
+      ownerId: owner(),
+    };
+  }
+
+  if (kwFuzzy) {
+    const { issueDate, expiryDate } = datesFromText(T, kwFuzzy);
+    return {
+      type: kwFuzzy,
+      module: 'identite',
+      confidence: 'probable',
+      source: 'texte',
+      number: numberFromText(T, kwFuzzy),
+      holderName: holder,
       issueDate,
       expiryDate,
-      ownerId: matchMember(members, { text: all }),
+      ownerId: owner(),
     };
   }
 
@@ -336,15 +644,16 @@ export function analyzeTexts(texts, members = []) {
     const { issueDate, expiryDate } = datesFromText(T, 'autre');
     return {
       type: 'autre',
+      module: 'identite',
       confidence: 'probable',
       source: 'texte',
       titleHint: other[0],
       futureModule: other[1],
       number: '',
-      holderName: '',
+      holderName: holder,
       issueDate,
       expiryDate,
-      ownerId: matchMember(members, { text: all }),
+      ownerId: owner(),
     };
   }
   return null;

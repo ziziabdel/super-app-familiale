@@ -451,6 +451,15 @@ input.autofilled, select.autofilled { background: var(--gold-soft); border-color
 .imp-fields label { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.75rem; font-weight: 650; color: var(--muted); min-width: 0; }
 .imp-fields input, .imp-fields select { min-height: 40px; padding: 0.4rem 0.55rem; font-size: 0.9rem; }
 .imp-card .hint { margin: 0.6rem 0 0; }
+.imp-person { display: contents; }
+.imp-wide { grid-column: 1 / -1; }
+/* Nouvelle personne : nom + lien de parenté, ajoutée au foyer à l'enregistrement */
+.new-person { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 0.55rem 0.65rem; padding: 0.7rem; border-radius: 12px; background: var(--gold-soft); border: 1px dashed var(--gold); }
+.new-person[hidden] { display: none; }
+.new-person .hint { grid-column: 1 / -1; margin: 0; }
+.person-field { display: flex; flex-direction: column; gap: 0.9rem; }
+.form .new-person label { font-size: 0.85rem; }
+@media (max-width: 380px) { .new-person { grid-template-columns: 1fr; } }
 .imp-bar { position: sticky; bottom: calc(88px + env(safe-area-inset-bottom)); z-index: 4; margin-top: 1rem; padding: 0.6rem; border-radius: 18px; background: color-mix(in srgb, var(--bg) 85%, transparent); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
 .imp-bar[hidden] { display: none; }
 @media (min-width: 900px) { .imp-bar { bottom: 1rem; } }

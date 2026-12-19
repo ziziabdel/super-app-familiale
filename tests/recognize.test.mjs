@@ -111,3 +111,91 @@ test('titulaire : pas de choix si plusieurs membres correspondent', () => {
   assert.equal(matchMember([{ id: 'a', name: 'Léa' }, { id: 'b', name: 'Lea B' }], { givenNames: 'Lea' }), null);
   assert.equal(matchMember(members, { givenNames: 'Léa Marie' }), 'm2');
 });
+
+// ---------- Documents de santé (textes tels qu'un OCR les rend, fautes comprises) ----------
+
+const family = [
+  { id: 'k', name: 'Karim' },
+  { id: 'p', name: 'Mohamed Zizi' },
+];
+
+test('santé : ordonnance avec patient, médecin et date', () => {
+  const text = `Docteur Claire MARTIN\nMédecine générale - RPPS 10003456789\n12 rue des Lilas 69003 Lyon\n\nLyon, le 14/03/2025\n\nMonsieur ZIZI Mohamed\n\nORDONNANCE\nDOLIPRANE 1000 mg : 1 comprimé matin midi soir\nQSP 1 mois, renouvelable 2 fois`;
+  const r = analyzeTexts([text], family);
+  assert.equal(r.module, 'sante');
+  assert.equal(r.type, 'ordonnance');
+  assert.equal(r.holderName, 'Zizi Mohamed');
+  assert.equal(r.ownerId, 'p');
+  assert.equal(r.issuer, 'Dr Claire Martin');
+  assert.equal(r.issueDate, '2025-03-14');
+  assert.equal(r.titleHint, 'Ordonnance – Dr Claire Martin');
+});
+
+test('santé : mots mal lus par l’OCR quand même reconnus', () => {
+  const text = `LABORAT0IRE DE BI0LOGIE MEDlCALE DU CENTRE\nPatiente : Mme BENALI Fatima née le 02/05/1958\nPrélevé le 03/02/2025\nHEMOGRAMRE\nHémoglobine 13,2 g/dl\nPlaquettes 250 G/L\nGlycémie à jeun 1,02 g/l`;
+  const r = analyzeTexts([text], family);
+  assert.equal(r.module, 'sante');
+  assert.equal(r.type, 'analyses');
+  assert.equal(r.holderName, 'Benali Fatima');
+  assert.equal(r.birthDate, '1958-05-02');
+  assert.equal(r.issueDate, '2025-02-03');
+  assert.equal(r.ownerId, null); // pas dans le foyer : l'app proposera de l'ajouter
+});
+
+test('santé : compte rendu d’hospitalisation, date en toutes lettres', () => {
+  const text = `CENTRE HOSPITALIER LYON SUD\nService de cardiologie\n\nCOMPTE RENDU D'HOSPITALISATION\nNom : ZIZI\nPrénom : Mohamed\nDate de naissance : 01/01/1950\n\nCher confrère,\nVotre patient a été hospitalisé du 2 au 9 décembre 2024.\nDate de sortie : 9 décembre 2024\nTraitement de sortie : ...`;
+  const r = analyzeTexts([text], family);
+  assert.equal(r.type, 'hospitalisation');
+  assert.equal(r.holderName, 'Zizi Mohamed');
+  assert.equal(r.ownerId, 'p');
+  assert.equal(r.issueDate, '2024-12-09');
+  assert.match(r.issuer, /Centre Hospitalier Lyon Sud/);
+});
+
+test('santé : imagerie nommée (échographie) et certificat médical', () => {
+  const echo = analyzeTexts([`CABINET DE RADIOLOGIE DES ALPES\nDr P. DURAND, radiologue\nECHOGRAPHIE ABDOMINALE\nPatient : M. ZIZI Mohamed\nConclusion : examen normal`], family);
+  assert.equal(echo.type, 'imagerie');
+  assert.match(echo.titleHint, /^Échographie/);
+  const cert = analyzeTexts([`CERTIFICAT MÉDICAL\nJe soussigné, Docteur Paul HENRI, certifie avoir examiné Madame Léa MARTIN\nFait à Paris le 05/09/2024`], family);
+  assert.equal(cert.type, 'certificat');
+  assert.equal(cert.holderName, 'Léa Martin');
+  assert.equal(cert.issueDate, '2024-09-05');
+});
+
+test('santé : document médical sans type précis', () => {
+  const r = analyzeTexts([`Hôpital Édouard Herriot\nDocteur Sami K.\nPatient : M. ZIZI Mohamed\nDiagnostic et traitement à revoir au prochain rendez-vous`], family);
+  assert.equal(r.module, 'sante');
+  assert.equal(r.type, 'sante_autre');
+});
+
+test('santé : une facture ordinaire n’est pas médicale', () => {
+  const r = analyzeTexts(['FACTURE N° 2025-118\nCuisine Plus\nTotal TTC 1 250,00 €'], family);
+  assert.equal(r.module, 'identite');
+  assert.equal(r.titleHint, 'Facture');
+});
+
+test('identité : mots-clés mal lus quand même reconnus', () => {
+  const r = analyzeTexts(['REPUBLIQUE FRANCAISE\nPERMlS DE C0NDUIRE\n4a. 05.07.2019\n4b. 05.07.2034'], family);
+  assert.equal(r.type, 'permis');
+  assert.equal(r.expiryDate, '2034-07-05');
+});
+
+test('noms : I lu comme | ou 1 par l’OCR, corrigé', () => {
+  const r = analyzeTexts(['Docteur Claire MARTIN\nLyon, le 14/03/2025\nMonsieur ZIZ| Mohamed\nORDONNANCE\nQSP 3 mois'], family);
+  assert.equal(r.holderName, 'Zizi Mohamed');
+  assert.equal(r.ownerId, 'p');
+  const r2 = analyzeTexts(['Patient : M. BENAL1 Karim\nCOMPTE RENDU DE CONSULTATION\nCher confrère'], family);
+  assert.equal(r2.holderName, 'Benali Karim');
+});
+
+test('titulaire : même nom de famille dans le foyer, le prénom départage', () => {
+  const fam = [
+    { id: 'k', name: 'Karim' },
+    { id: 'p', name: 'Zizi Mohamed' },
+    { id: 'm', name: 'Zizi Khadija' },
+  ];
+  assert.equal(matchMember(fam, { givenNames: 'Zizi Mohamed' }), 'p');
+  assert.equal(matchMember(fam, { givenNames: 'Khadija ZIZI' }), 'm');
+  assert.equal(matchMember(fam, { givenNames: 'Zizi' }), null);
+  assert.equal(matchMember(fam, { text: 'Madame ZIZI vue en consultation' }), null);
+});

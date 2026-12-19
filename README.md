@@ -10,6 +10,9 @@ Cahier des charges : https://claude.ai/artifact/8nLBpP7kMxvViYj1exTLhm
 
 - Coffre chiffré sur l'appareil, protégé par un mot de passe (bouton « œil » pour voir ce qu'on tape). La clé de secours a été retirée de l'interface (jugée trop compliquée) : elle sera remplacée par la récupération par e-mail avec les comptes en ligne. En attendant, un mot de passe oublié oblige à effacer le coffre (lien sur l'écran verrouillé).
 - Import groupé, l'entrée principale (boutons « Importer » et « Scanner » de l'accueil) : plusieurs photos, PDF ou scans d'un coup ; chacun est analysé sur l'appareil (texte des PDF numériques lu directement avec PDF.js, OCR pour les photos et les PDF scannés), pré-rempli, puis tout est validé en un geste. La saisie manuelle reste possible.
+- Espace « Santé » : ordonnances, analyses, imagerie, comptes rendus, certificats, vaccinations, arrêts de travail, mutuelle, factures de soins. Le type choisi range le document dans le bon espace.
+- Reconnaissance des documents médicaux : type (mots-clés tolérants aux fautes de lecture), patient, médecin ou établissement, date du document. Les photos prises à la main sont recadrées, redressées et nettoyées avant lecture, et relues d'un quart de tour si elles sont de côté.
+- « Personne concernée » : choix d'un membre ou « Nouvelle personne » (nom + lien de parenté), ajoutée au foyer à l'enregistrement avec un rôle déduit du lien (père, mère → personne gérée ; fils, fille → enfant ; conjoint → groupe Parents). Lien de parenté aussi dans la fiche membre.
 - Logo « famille et bouclier » (icône de l'écran d'accueil comprise).
 - Verrouillage automatique après quelques minutes sans activité.
 - Foyer : membres (adulte, enfant, personne gérée) et groupes de partage (« Moi seul », « Parents », « Tout le foyer », groupes personnalisés).
@@ -64,6 +67,7 @@ node tests/e2e-scan.cjs                               # scanner : photo de biais
 node tests/e2e-fichiers.cjs                           # import, visionneuse, enregistrement et téléchargement
 node tests/e2e-reconnaissance.cjs                     # faux passeport et permis : lecture et pré-remplissage
 node tests/e2e-import.cjs                             # import groupé : photos, PDF, Word, scan → 4 documents
+node tests/e2e-sante.cjs                              # ordonnance de travers, analyses de côté → Santé, parents ajoutés
 npm test                                              # tout
 ```
 
