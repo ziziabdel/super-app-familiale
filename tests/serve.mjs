@@ -13,6 +13,9 @@ const types = {
   '.png': 'image/png',
   '.webmanifest': 'application/manifest+json',
   '.json': 'application/json',
+  '.wasm': 'application/wasm',
+  '.pdf': 'application/pdf',
+  '.jpg': 'image/jpeg',
 };
 
 export function serve(port = 8080) {

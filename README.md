@@ -8,7 +8,9 @@ Cahier des charges : https://claude.ai/artifact/8nLBpP7kMxvViYj1exTLhm
 
 **Étape 1 (cette version)**
 
-- Coffre chiffré sur l'appareil : mot de passe maître et clé de secours.
+- Coffre chiffré sur l'appareil : mot de passe maître (bouton « œil » pour voir ce qu'on tape) et clé de secours.
+- Import groupé, l'entrée principale (boutons « Importer » et « Scanner » de l'accueil) : plusieurs photos, PDF ou scans d'un coup ; chacun est analysé sur l'appareil (texte des PDF numériques lu directement avec PDF.js, OCR pour les photos et les PDF scannés), pré-rempli, puis tout est validé en un geste. La saisie manuelle reste possible.
+- Logo « famille et bouclier » (icône de l'écran d'accueil comprise).
 - Verrouillage automatique après quelques minutes sans activité.
 - Foyer : membres (adulte, enfant, personne gérée) et groupes de partage (« Moi seul », « Parents », « Tout le foyer », groupes personnalisés).
 - Aperçu « Voir en tant que » : ce que chaque membre verra.
@@ -59,6 +61,7 @@ node tests/e2e.cjs                                    # parcours complet dans un
 node tests/e2e-scan.cjs                               # scanner : photo de biais → PDF de 2 pages
 node tests/e2e-fichiers.cjs                           # import, visionneuse, enregistrement et téléchargement
 node tests/e2e-reconnaissance.cjs                     # faux passeport et permis : lecture et pré-remplissage
+node tests/e2e-import.cjs                             # import groupé : photos, PDF, Word, scan → 4 documents
 npm test                                              # tout
 ```
 
@@ -80,6 +83,8 @@ Le test de bout en bout vérifie : création du coffre, clé de secours, ajout d
 | `js/recognize.js` | Reconnaissance : bande MRZ, mots-clés, dates, titulaire |
 | `js/ocr.js` | Lecture du texte des images, sur l'appareil |
 | `vendor/tesseract/` | Moteur OCR Tesseract.js 7 (Apache 2.0) et modèle français |
+| `js/pdfread.js` | Lecture des PDF : texte, rendu des pages scannées, miniature |
+| `vendor/pdfjs/` | PDF.js 6 (Apache 2.0), fichiers renommés en `.js` |
 | `js/scan-worker.js` | Calculs du scanner en arrière-plan, pour garder l'écran fluide |
 | `sw.js` | Fonctionnement hors ligne |
 | `manifest.webmanifest`, `icons/` | Installation sur l'écran d'accueil |

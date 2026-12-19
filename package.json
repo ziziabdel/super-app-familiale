@@ -6,6 +6,6 @@
   "type": "module",
   "scripts": {
     "start": "node tests/serve.mjs 8080",
-    "test": "node --test tests/unit.test.mjs tests/scan.test.mjs tests/recognize.test.mjs && node tests/e2e.cjs && node tests/e2e-scan.cjs && node tests/e2e-fichiers.cjs && node tests/e2e-reconnaissance.cjs"
+    "test": "node --test tests/unit.test.mjs tests/scan.test.mjs tests/recognize.test.mjs && node tests/e2e.cjs && node tests/e2e-scan.cjs && node tests/e2e-fichiers.cjs && node tests/e2e-reconnaissance.cjs && node tests/e2e-import.cjs"
   }
 }

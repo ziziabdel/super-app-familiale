@@ -108,10 +108,19 @@ function isoIn(days) {
     await page.getByLabel('Mot de passe maître').fill('mauvais-mot-de-passe');
     await page.getByRole('button', { name: 'Déverrouiller' }).click();
     await page.getByText('Mot de passe incorrect.').waitFor({ timeout: 20000 });
-    await page.getByLabel('Mot de passe maître').fill(PW);
+    // Bouton « œil » : le mot de passe tapé devient lisible, puis de nouveau masqué.
+    const pwField = page.getByLabel('Mot de passe maître');
+    assert.equal(await pwField.getAttribute('type'), 'password');
+    await page.getByRole('button', { name: 'Afficher le mot de passe' }).click();
+    assert.equal(await pwField.getAttribute('type'), 'text');
+    assert.equal(await pwField.inputValue(), 'mauvais-mot-de-passe');
+    await page.screenshot({ path: path.join(SHOTS, '05-mot-de-passe-visible.png') });
+    await page.getByRole('button', { name: 'Masquer le mot de passe' }).click();
+    assert.equal(await pwField.getAttribute('type'), 'password');
+    await pwField.fill(PW);
     await page.getByRole('button', { name: 'Déverrouiller' }).click();
     await page.getByRole('heading', { name: 'Accueil', exact: true }).waitFor({ timeout: 20000 });
-    step('verrouillage, refus du mauvais mot de passe, déverrouillage');
+    step('verrouillage, refus du mauvais mot de passe, œil pour voir le mot de passe, déverrouillage');
 
     // 8. Rien n'est stocké en clair
     const raw = await page.evaluate(

@@ -5,11 +5,18 @@
       <stop offset="1" stop-color="#0a3129"/>
     </linearGradient>
     <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#f0d8a8"/>
-      <stop offset="1" stop-color="#c49a58"/>
+      <stop offset="0" stop-color="#f2dcae"/>
+      <stop offset="1" stop-color="#c39853"/>
     </linearGradient>
   </defs>
   <rect width="512" height="512" rx="112" fill="url(#bg)"/>
-  <path d="M256 104 140 150v86c0 74 49 134 116 156 67-22 116-82 116-156v-86z" fill="none" stroke="url(#gold)" stroke-width="22" stroke-linejoin="round"/>
-  <path d="M206 250l36 36 66-70" fill="none" stroke="url(#gold)" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M256 76 124 126v102c0 90 56 162 132 192 76-30 132-102 132-192V126z" fill="none" stroke="url(#gold)" stroke-width="20" stroke-linejoin="round"/>
+  <g fill="url(#gold)" stroke="#0f4637" stroke-width="9" paint-order="stroke">
+    <circle cx="203" cy="194" r="29"/>
+    <path d="M155 320c0-48 21-84 48-84s48 36 48 84z"/>
+    <circle cx="309" cy="194" r="29"/>
+    <path d="M261 320c0-48 21-84 48-84s48 36 48 84z"/>
+    <circle cx="256" cy="266" r="22"/>
+    <path d="M220 356c0-36 16-60 36-60s36 24 36 60z"/>
+  </g>
 </svg>

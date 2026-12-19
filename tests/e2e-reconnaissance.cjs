@@ -66,7 +66,8 @@ async function photo(browser, file, html, size = { width: 900, height: 1200 }) {
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  const LEPTONICA = /^Error in \w+: /; // diagnostics internes de Tesseract, sans effet
+  page.on('console', (m) => m.type() === 'error' && !LEPTONICA.test(m.text()) && errors.push(m.text()));
   page.on('dialog', (d) => d.accept());
   const step = (msg) => console.log(`✓ ${msg}`);
 
@@ -85,9 +86,10 @@ async function photo(browser, file, html, size = { width: 900, height: 1200 }) {
     await page.getByRole('button', { name: 'Enregistrer' }).click();
     await page.getByRole('heading', { name: 'Foyer' }).waitFor();
 
-    // Passeport : Accueil → Scanner → photo → validation de la page → lecture automatique.
-    await page.goto(`${BASE}#/`);
-    await page.getByRole('link', { name: 'Scanner' }).click();
+    // Passeport : saisie manuelle → Scanner → photo → validation de la page → lecture automatique.
+    await page.goto(`${BASE}#/module/identite`);
+    await page.getByRole('link', { name: 'Ou saisir un document à la main' }).click();
+    await page.getByRole('button', { name: 'Scanner le document' }).click();
     await page.locator('.scanner input[capture]').setInputFiles(passport);
     await page.getByRole('button', { name: 'Suivant' }).click();
     await page.getByRole('button', { name: 'Valider la page' }).click({ timeout: 30000 });

@@ -53,7 +53,12 @@ export async function readImages(blobs) {
     texts.push(page.data.text);
     const top = Math.round(canvas.height * 0.6);
     await worker.setParameters({ tessedit_char_whitelist: MRZ_CHARS, tessedit_pageseg_mode: '6', user_defined_dpi: '300' });
-    const band = await worker.recognize(canvas, { rectangle: { left: 0, top, width: canvas.width, height: canvas.height - top } });
+    // Bande découpée dans une image à part (plus fiable que l'option « rectangle »).
+    const strip = document.createElement('canvas');
+    strip.width = canvas.width;
+    strip.height = canvas.height - top;
+    strip.getContext('2d').drawImage(canvas, 0, top, strip.width, strip.height, 0, 0, strip.width, strip.height);
+    const band = await worker.recognize(strip);
     texts.push(band.data.text);
   }
   return texts;

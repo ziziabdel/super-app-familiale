@@ -5,6 +5,7 @@ import { expiryStatus, describeExpiry, formatDateFR, todayISO } from './dates.js
 import { openScanner } from './scanner.js';
 import { analyzeTexts } from './recognize.js';
 import { readImages, ocrSupported } from './ocr.js';
+import { readPdf } from './pdfread.js';
 
 const app = document.getElementById('app');
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
@@ -115,13 +116,16 @@ const ICON = {
   users: svg('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14a5.5 5.5 0 0 1 3.5 6"/>'),
   settings: svg('<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/>'),
   lock: svg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'),
+  eye: svg('<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'),
+  eyeOff: svg('<path d="M3 3l18 18"/><path d="M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4.1M6.6 6.6A17 17 0 0 0 2 12s3.6 7 10 7a9.6 9.6 0 0 0 4.4-1.1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>'),
   plus: svg('<path d="M12 5v14M5 12h14"/>'),
   back: svg('<path d="M15 5l-7 7 7 7"/>'),
   folder: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
   file: svg('<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>'),
   alert: svg('<path d="M12 3 22 21H2z"/><path d="M12 10v4M12 17.5v.5"/>'),
   camera: svg('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>'),
-  shield: svg('<path d="M12 3 4.5 6v5.5c0 4.6 3.1 8.3 7.5 9.5 4.4-1.2 7.5-4.9 7.5-9.5V6z"/><path d="M9 12l2.2 2.2L15.5 10"/>'),
+  shield: svg('<path d="M12 2.8 4.5 5.7v5.6c0 4.6 3.1 8.4 7.5 9.7 4.4-1.3 7.5-5.1 7.5-9.7V5.7z"/><g fill="currentColor" stroke="none"><circle cx="9.5" cy="8.9" r="1.45"/><circle cx="14.5" cy="8.9" r="1.45"/><path d="M7.3 14.4c0-2.3 1-3.9 2.2-3.9s2.2 1.6 2.2 3.9zM12.3 14.4c0-2.3 1-3.9 2.2-3.9s2.2 1.6 2.2 3.9z"/><circle cx="12" cy="12.4" r="1.05"/><path d="M10.5 16.6c0-1.7.7-2.8 1.5-2.8s1.5 1.1 1.5 2.8z"/></g>'),
+  upload: svg('<path d="M12 16V4M7 8.5l5-5 5 5M5 20h14"/>'),
   search: svg('<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>'),
   check: svg('<path d="M5 12.5 10 17l9-10"/>'),
   sparkle: svg('<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/>'),
@@ -275,10 +279,41 @@ function shell(title, content, { back } = {}) {
     </div>
     <nav class="bottomnav" aria-label="Navigation">${links}</nav>
   </div>`;
+  addPasswordToggles(app);
 }
 
 function bare(content) {
   app.innerHTML = `<div class="bare"><div class="bare-card">${content}</div></div>`;
+  addPasswordToggles(app);
+}
+
+// Bouton « œil » dans chaque champ mot de passe, pour voir ce qu'on a tapé.
+function addPasswordToggles(root) {
+  for (const input of root.querySelectorAll('input[type="password"]')) {
+    if (input.parentElement.classList.contains('pw-wrap')) continue;
+    input.setAttribute('autocapitalize', 'off');
+    input.setAttribute('autocorrect', 'off');
+    input.setAttribute('spellcheck', 'false');
+    const wrap = document.createElement('span');
+    wrap.className = 'pw-wrap';
+    input.replaceWith(wrap);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pw-toggle';
+    const sync = () => {
+      const shown = input.type === 'text';
+      btn.innerHTML = shown ? ICON.eyeOff : ICON.eye;
+      btn.setAttribute('aria-label', shown ? 'Masquer le mot de passe' : 'Afficher le mot de passe');
+      btn.setAttribute('aria-pressed', String(shown));
+    };
+    btn.addEventListener('click', () => {
+      input.type = input.type === 'password' ? 'text' : 'password';
+      sync();
+      input.focus();
+    });
+    sync();
+    wrap.append(input, btn);
+  }
 }
 
 // ---------- Écrans verrouillés ----------
@@ -481,8 +516,8 @@ function viewHome() {
         <div><strong>${state.members.size}</strong><span>${plural(state.members.size, 'membre')}</span></div>
       </div>
       <div class="hero-actions">
-        <a class="btn gold" href="#/doc/new?module=identite&scan=1">${ICON.camera}<span>Scanner</span></a>
-        <a class="btn glass" href="#/doc/new?module=identite">${ICON.plus}<span>Ajouter</span></a>
+        <a class="btn gold" href="#/import?scan=1">${ICON.camera}<span>Scanner</span></a>
+        <a class="btn glass" href="#/import">${ICON.upload}<span>Importer</span></a>
       </div>
     </section>
     <form class="search" role="search" id="search-form">
@@ -530,7 +565,8 @@ function viewModule(moduleId) {
   shell(
     mod.name,
     `
-    <div class="actions"><a class="btn primary" href="#/doc/new?module=${mod.id}">${ICON.plus}<span>Ajouter un document</span></a></div>
+    <div class="actions"><a class="btn primary" href="#/import">${ICON.upload}<span>Importer des documents</span></a><a class="btn" href="#/import?scan=1">${ICON.camera}<span>Scanner</span></a></div>
+    <p class="manual-link left"><a href="#/doc/new?module=${mod.id}">Ou saisir un document à la main</a></p>
     ${
       byOwner.length
         ? byOwner
@@ -538,9 +574,9 @@ function viewModule(moduleId) {
               ({ m, docs }) => `<section><h2 class="with-avatar">${avatar(m)}${esc(m.name)}</h2><div class="list">${docs.map(docCard).join('')}</div></section>`,
             )
             .join('')
-        : `<div class="empty-state"><p>Aucun document pour l'instant.</p><p class="muted">Commencez par votre carte d'identité ou votre passeport : prenez-le en photo, et l'app vous préviendra avant son expiration.</p></div>`
+        : `<div class="empty-state"><p>Aucun document pour l'instant.</p><p class="muted">Importez vos cartes d’identité, passeports ou permis en photo ou en PDF : l’app les reconnaît, remplit les dates, et vous prévient avant leur expiration.</p></div>`
     }
-    <a class="fab" href="#/doc/new?module=${mod.id}" aria-label="Ajouter un document">${ICON.plus}</a>
+    <a class="fab" href="#/import" aria-label="Importer des documents">${ICON.upload}</a>
   `,
     { back: '#/' },
   );
@@ -1134,6 +1170,256 @@ function viewSettings() {
   document.getElementById('import-file').addEventListener('change', (e) => importBackup(e.target.files[0]));
 }
 
+
+// ---------- Import groupé avec analyse automatique ----------
+
+// File d'attente gardée en mémoire tant que l'écran d'import est ouvert.
+const importer = { items: [], running: false, visibility: null };
+
+function importDefaults(item) {
+  const admin = members().find((m) => m.role === 'admin');
+  const base = item.file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+  const r = item.result;
+  item.fields = {
+    type: r?.type ?? 'autre',
+    ownerId: r?.ownerId ?? admin?.id,
+    number: r?.number ?? '',
+    issueDate: r?.issueDate ?? '',
+    expiryDate: r?.expiryDate ?? '',
+    title: r?.titleHint ?? (r ? '' : base.slice(0, 80)),
+  };
+}
+
+function importStatus(item) {
+  if (item.status === 'wait') return '<span class="badge muted">En attente</span>';
+  if (item.status === 'busy') return '<span class="badge muted"><span class="spinner tiny" aria-hidden="true"></span> Analyse…</span>';
+  if (item.status === 'error') return `<span class="badge bad">${esc(item.error)}</span>`;
+  if (!item.result) return '<span class="badge muted">Non reconnu : à compléter</span>';
+  return item.result.confidence === 'sure' ? '<span class="badge good">Lecture sûre</span>' : '<span class="badge warn">À vérifier</span>';
+}
+
+function importCard(item, i) {
+  const f = item.fields;
+  const opt = (value, label, selected) => `<option value="${esc(value)}" ${selected ? 'selected' : ''}>${esc(label)}</option>`;
+  const ready = item.status === 'done';
+  const thumb = item.thumbUrl ? `<img src="${item.thumbUrl}" alt="">` : ICON.file;
+  return `<article class="imp-card ${item.status}" id="imp-${item.id}" data-i="${i}">
+    <div class="imp-head">
+      <span class="imp-thumb">${thumb}</span>
+      <span class="imp-name"><strong>${esc(item.file.name)}</strong><small>${formatSize(item.file.size)}${item.pages > 1 ? ` · ${item.pages} pages` : ''}</small>${importStatus(item)}</span>
+      <button type="button" class="icon-btn" data-imp-remove="${item.id}" aria-label="Retirer ${esc(item.file.name)}">×</button>
+    </div>
+    ${
+      ready
+        ? `<div class="imp-fields">
+      <label>Type<select data-f="type">${ID_TYPES.map((t) => opt(t.id, t.label, t.id === f.type)).join('')}</select></label>
+      <label>Titulaire<select data-f="ownerId">${members().map((m) => opt(m.id, m.name, m.id === f.ownerId)).join('')}</select></label>
+      <label>Numéro<input data-f="number" value="${esc(f.number)}" maxlength="60" autocomplete="off"></label>
+      <label>Expire le<input data-f="expiryDate" type="date" value="${esc(f.expiryDate)}"></label>
+      <label>Délivré le<input data-f="issueDate" type="date" value="${esc(f.issueDate)}"></label>
+      <label>Intitulé<input data-f="title" value="${esc(f.title)}" maxlength="80" placeholder="Facultatif"></label>
+    </div>
+    ${item.result?.futureModule ? `<p class="hint">Ressemble à : ${esc(item.result.titleHint)}. L’espace « ${esc(item.result.futureModule)} » arrive bientôt ; rangé dans « Autre document » en attendant.</p>` : ''}
+    ${item.result?.holderName && !item.result.ownerId ? `<p class="hint">Titulaire lu : ${esc(item.result.holderName)} (pas encore dans le foyer).</p>` : ''}`
+        : ''
+    }
+  </article>`;
+}
+
+function viewImport(params) {
+  const autoOn = state.settings.autoRecognize !== false;
+  importer.visibility ??= GROUP_IDS.parents;
+  shell(
+    'Importer des documents',
+    `
+    <section class="drop" id="drop">
+      <span class="drop-icon">${ICON.upload}</span>
+      <h2>Ajoutez vos documents</h2>
+      <p class="muted">Photos ou PDF, plusieurs à la fois. ${autoOn ? 'Chacun est analysé automatiquement, sur votre appareil : vous n’avez plus qu’à valider.' : 'La lecture automatique est désactivée dans les Réglages.'}</p>
+      <div class="drop-actions">
+        <label class="btn primary big file-btn">${ICON.upload}<span>Choisir des photos ou des PDF</span><input type="file" id="imp-files" accept="${FILE_ACCEPT}" multiple aria-label="Choisir des photos ou des PDF"></label>
+        <button type="button" class="btn big" id="imp-scan">${ICON.camera}<span>Scanner un document</span></button>
+      </div>
+      <p class="drop-pc">Sur ordinateur, vous pouvez aussi glisser les fichiers ici.</p>
+    </section>
+    <section id="imp-list-wrap" hidden>
+      <div class="section-head"><h2>À valider <span class="count-pill" id="imp-count"></span></h2>
+        <label class="imp-vis">Visible par<select id="imp-vis">${groups().map((g) => `<option value="${esc(g.id)}" ${g.id === importer.visibility ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label></div>
+      <div id="imp-list" class="imp-list"></div>
+    </section>
+    <div class="imp-bar" id="imp-bar" hidden><button type="button" class="btn primary big" id="imp-save"></button></div>
+    <p class="manual-link">Pas de fichier ? <a href="#/doc/new?module=identite">Saisir un document à la main</a></p>
+  `,
+    { back: '#/module/identite' },
+  );
+  const list = document.getElementById('imp-list');
+  const renderAll = () => {
+    document.getElementById('imp-list-wrap').hidden = !importer.items.length;
+    document.getElementById('imp-count').textContent = importer.items.length;
+    list.innerHTML = importer.items.map(importCard).join('');
+    updateBar();
+  };
+  const updateCard = (item) => {
+    const el = document.getElementById(`imp-${item.id}`);
+    if (!el) return;
+    el.outerHTML = importCard(item, importer.items.indexOf(item));
+    updateBar();
+  };
+  const updateBar = () => {
+    const bar = document.getElementById('imp-bar');
+    if (!bar) return;
+    const ok = importer.items.filter((x) => x.status === 'done');
+    const pending = importer.items.filter((x) => x.status === 'wait' || x.status === 'busy').length;
+    bar.hidden = !importer.items.length;
+    const btn = document.getElementById('imp-save');
+    btn.disabled = pending > 0 || !ok.length;
+    btn.innerHTML = pending
+      ? `<span class="spinner tiny" aria-hidden="true"></span><span>Analyse en cours (${importer.items.length - pending}/${importer.items.length})…</span>`
+      : `${ICON.check}<span>Valider et enregistrer ${ok.length} document${ok.length > 1 ? 's' : ''}</span>`;
+  };
+
+  const process = async () => {
+    if (importer.running) return;
+    importer.running = true;
+    try {
+      for (const item of importer.items) {
+        if (item.status !== 'wait') continue;
+        item.status = 'busy';
+        updateCard(item);
+        try {
+          let texts = [];
+          if (item.kind === 'pdf') {
+            const pdf = await readPdf(item.file);
+            item.pages = pdf.pageCount;
+            if (pdf.thumb) item.thumbUrl = URL.createObjectURL(pdf.thumb);
+            if (autoOn) texts = pdf.text ? [pdf.text] : ocrSupported() ? await readImages(pdf.images) : [];
+          } else if (item.kind === 'image' && autoOn && ocrSupported()) {
+            texts = await readImages(item.images ?? [item.file]);
+          }
+          item.result = texts.length ? analyzeTexts(texts, members()) : null;
+        } catch (err) {
+          console.warn('Analyse', err);
+          item.result = null;
+        }
+        importDefaults(item);
+        item.status = 'done';
+        if (!importer.items.includes(item)) continue;
+        updateCard(item);
+      }
+    } finally {
+      importer.running = false;
+    }
+    if (importer.items.some((x) => x.status === 'wait')) process();
+  };
+
+  const addFiles = (files, extra = {}) => {
+    for (const file of files) {
+      if (!file || !file.size) continue;
+      const kind = file.type === 'application/pdf' || /\.pdf$/i.test(file.name) ? 'pdf' : file.type.startsWith('image/') ? 'image' : 'other';
+      const item = { id: uid(), file, kind, pages: extra.pages ?? 1, images: extra.images, fromScan: !!extra.fromScan, status: 'wait', result: null, fields: null };
+      if (kind === 'image') {
+        item.thumbUrl = URL.createObjectURL(file);
+      } else if (extra.images?.[0]) {
+        item.thumbUrl = URL.createObjectURL(extra.images[0]);
+      }
+      if (file.size > MAX_FILE_BYTES) {
+        item.status = 'error';
+        item.error = 'Plus de 25 Mo : non importé';
+      } else if (kind === 'other' || (extra.fromScan && kind === 'pdf')) {
+        // Word, Excel… : pas d'analyse. Scan multipage : on analyse ses images.
+        if (kind === 'pdf') item.kind = 'image';
+        else {
+          item.status = 'done';
+          importDefaults(item);
+        }
+      }
+      importer.items.push(item);
+    }
+    renderAll();
+    process();
+  };
+
+  document.getElementById('imp-files').addEventListener('change', (e) => {
+    addFiles([...e.target.files]);
+    e.target.value = '';
+  });
+  const drop = document.getElementById('drop');
+  drop.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    drop.classList.add('over');
+  });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', (e) => {
+    e.preventDefault();
+    drop.classList.remove('over');
+    addFiles([...(e.dataTransfer?.files ?? [])]);
+  });
+  const scan = () =>
+    openScanner({ toast, onDone: (r) => addFiles([r.file], { images: r.images, pages: r.pages, fromScan: true }) });
+  document.getElementById('imp-scan').addEventListener('click', scan);
+  document.getElementById('imp-vis').addEventListener('change', (e) => (importer.visibility = e.target.value));
+
+  list.addEventListener('click', (e) => {
+    const rm = e.target.closest('[data-imp-remove]');
+    if (!rm) return;
+    importer.items = importer.items.filter((x) => x.id !== rm.dataset.impRemove);
+    renderAll();
+  });
+  list.addEventListener('change', (e) => {
+    const field = e.target.dataset.f;
+    const card = e.target.closest('.imp-card');
+    if (!field || !card) return;
+    const item = importer.items[Number(card.dataset.i)];
+    if (item?.fields) item.fields[field] = e.target.value;
+  });
+
+  document.getElementById('imp-save').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const ready = importer.items.filter((x) => x.status === 'done');
+    if (!ready.length) return;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner tiny" aria-hidden="true"></span><span>Chiffrement et enregistrement…</span>';
+    try {
+      for (const item of ready) {
+        const prepared = item.fromScan
+          ? { bytes: new Uint8Array(await item.file.arrayBuffer()), mime: item.file.type, name: item.file.name }
+          : await prepareFile(item.file);
+        const meta = await encryptAndStore(prepared);
+        const f = item.fields;
+        await save({
+          id: uid(),
+          kind: 'doc',
+          module: 'identite',
+          createdAt: new Date().toISOString(),
+          type: f.type,
+          ownerId: f.ownerId,
+          title: f.title.trim(),
+          number: f.number.trim(),
+          issuer: '',
+          issueDate: f.issueDate,
+          expiryDate: f.expiryDate,
+          visibility: importer.visibility,
+          notes: '',
+          files: [meta],
+        });
+        importer.items = importer.items.filter((x) => x !== item);
+      }
+      toast(`${ready.length} document${ready.length > 1 ? 's enregistrés' : ' enregistré'}.`, 'success');
+      go('#/module/identite');
+    } catch (err) {
+      console.error(err);
+      toast("Impossible d'enregistrer ces documents.", 'error');
+      renderAll();
+    }
+  });
+
+  renderAll();
+  if (params?.get('scan') === '1') {
+    history.replaceState(null, '', '#/import');
+    setTimeout(scan, 0);
+  }
+}
+
 // ---------- Sauvegarde ----------
 
 async function exportBackup() {
@@ -1288,6 +1574,7 @@ async function render() {
   const p = path.split('/').filter(Boolean);
   if (p.length === 0) return viewHome();
   if (p[0] === 'module') return viewModule(p[1]);
+  if (p[0] === 'import') return viewImport(params);
   if (p[0] === 'doc' && p[1] === 'new') return viewDocForm(null, params);
   if (p[0] === 'doc' && p[2] === 'edit') return viewDocForm(p[1], params);
   if (p[0] === 'doc') return viewDoc(p[1]);
