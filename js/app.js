@@ -91,6 +91,11 @@ const ICON = {
   file: svg('<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>'),
   alert: svg('<path d="M12 3 22 21H2z"/><path d="M12 10v4M12 17.5v.5"/>'),
   camera: svg('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>'),
+  shield: svg('<path d="M12 3 4.5 6v5.5c0 4.6 3.1 8.3 7.5 9.5 4.4-1.2 7.5-4.9 7.5-9.5V6z"/><path d="M9 12l2.2 2.2L15.5 10"/>'),
+  search: svg('<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>'),
+  check: svg('<path d="M5 12.5 10 17l9-10"/>'),
+  sparkle: svg('<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/>'),
+  chev: svg('<path d="m9 5 7 7-7 7"/>'),
 };
 
 // ---------- Données ----------
@@ -226,7 +231,7 @@ function shell(title, content, { back } = {}) {
   app.innerHTML = `
   <div class="layout">
     <nav class="sidenav" aria-label="Navigation principale">
-      <div class="brand">${ICON.folder}<span>${esc(state.settings?.householdName || 'Mon foyer')}</span></div>
+      <div class="brand"><span class="brand-mark">${ICON.shield}</span><span class="brand-text"><strong>Coffre familial</strong><small>${esc(state.settings?.householdName || 'Mon foyer')}</small></span></div>
       ${links}
     </nav>
     <div class="main">
@@ -249,7 +254,7 @@ function bare(content) {
 
 function viewSetup() {
   bare(`
-    <div class="logo">${ICON.folder}</div>
+    <div class="logo">${ICON.shield}</div>
     <h1>Créer le coffre de votre foyer</h1>
     <p class="muted">Vos documents sont chiffrés sur cet appareil. Sans votre mot de passe ni votre clé de secours, personne ne peut les lire, pas même nous.</p>
     <form id="setup-form" class="form">
@@ -395,31 +400,58 @@ function viewHome() {
   const s = state.settings;
   const backupDays = s.lastBackupAt ? Math.floor((Date.now() - Date.parse(s.lastBackupAt)) / 86400000) : null;
   const needBackup = state.docs.size > 0 && (backupDays === null || backupDays > 30);
-  const moduleTiles = MODULES.map((m) => {
-    if (m.enabled) {
+  const admin = members().find((m) => m.role === 'admin');
+  const firstName = (admin?.name || '').split(/\s+/)[0];
+  const hour = new Date().getHours();
+  const hello = hour >= 18 || hour < 5 ? 'Bonsoir' : 'Bonjour';
+  const plural = (n, word) => `${word}${n > 1 ? 's' : ''}`;
+  const active = MODULES.filter((m) => m.enabled);
+  const upcoming = MODULES.filter((m) => !m.enabled);
+  const moduleTiles = active
+    .map((m) => {
       const count = [...state.docs.values()].filter((d) => d.module === m.id).length;
-      return `<a class="tile" href="#/module/${m.id}">${ICON.id}<strong>${esc(m.name)}</strong><small>${count} document${count > 1 ? 's' : ''}</small></a>`;
-    }
-    return `<div class="tile disabled" aria-disabled="true">${ICON.folder}<strong>${esc(m.name)}</strong><small>Bientôt</small></div>`;
-  }).join('');
+      return `<a class="tile" href="#/module/${m.id}"><span class="tile-icon">${ICON.id}</span><span class="tile-arrow">${ICON.chev}</span><strong>${esc(m.name)}</strong><small>${count} ${plural(count, 'document')}</small></a>`;
+    })
+    .join('');
   shell(
-    s.householdName || 'Accueil',
+    'Accueil',
     `
+    <section class="hero" aria-label="Résumé du coffre">
+      <p class="hero-kicker">${ICON.shield}<span>${esc(s.householdName || 'Coffre familial')}</span></p>
+      <h2 class="hero-title">${hello}${firstName ? `, ${esc(firstName)}` : ''}</h2>
+      <p class="hero-sub">Vos papiers sont chiffrés et protégés sur cet appareil.</p>
+      <div class="hero-stats">
+        <div><strong>${state.docs.size}</strong><span>${plural(state.docs.size, 'document')}</span></div>
+        <div class="${list.length ? 'alert' : ''}"><strong>${list.length}</strong><span>à surveiller</span></div>
+        <div><strong>${state.members.size}</strong><span>${plural(state.members.size, 'membre')}</span></div>
+      </div>
+      <div class="hero-actions">
+        <a class="btn gold" href="#/doc/new?module=identite&scan=1">${ICON.camera}<span>Scanner</span></a>
+        <a class="btn glass" href="#/doc/new?module=identite">${ICON.plus}<span>Ajouter</span></a>
+      </div>
+    </section>
     <form class="search" role="search" id="search-form">
       <label class="sr-only" for="search">Rechercher un document</label>
-      <input id="search" type="search" placeholder="Rechercher : passeport, permis, un prénom…" autocomplete="off">
+      ${ICON.search}
+      <input id="search" type="search" placeholder="Passeport, permis, un prénom…" autocomplete="off">
     </form>
     <div id="search-results"></div>
     ${needBackup ? `<div class="banner warn">${ICON.alert}<span>${backupDays === null ? 'Vous n’avez encore jamais sauvegardé votre coffre.' : `Dernière sauvegarde il y a ${backupDays} jours.`} Vos données ne sont que sur cet appareil.</span><a class="btn small" href="#/reglages">Sauvegarder</a></div>` : ''}
     <section>
       <h2>À surveiller</h2>
-      ${list.length ? `<div class="list">${list.map(({ doc }) => docCard(doc)).join('')}</div>` : `<p class="empty">Aucune échéance dans les ${s.warnDays} prochains jours.</p>`}
+      ${list.length ? `<div class="list">${list.map(({ doc }) => docCard(doc)).join('')}</div>` : `<div class="all-good"><span class="ok-dot">${ICON.check}</span><span>Tout est à jour : aucune échéance dans les ${s.warnDays} prochains jours.</span></div>`}
     </section>
     <section>
-      <h2>Modules</h2>
+      <h2>Mes espaces</h2>
       <div class="tiles">${moduleTiles}</div>
     </section>
-    <a class="fab" href="#/doc/new?module=identite" aria-label="Ajouter un document">${ICON.plus}</a>
+    <section>
+      <details class="upcoming">
+        <summary><span class="sparkle">${ICON.sparkle}</span><span>Bientôt disponibles</span><span class="count">${upcoming.length}</span><span class="chev">${ICON.chev}</span></summary>
+        <ul class="upcoming-list">${upcoming.map((m) => `<li>${esc(m.name)}</li>`).join('')}</ul>
+        <p class="upcoming-note">Ces espaces arriveront au fil des prochaines versions.</p>
+      </details>
+    </section>
   `,
   );
   const input = document.getElementById('search');
@@ -571,6 +603,10 @@ function viewDocForm(id, params) {
     scans.splice(Number(b.dataset.scanRemove), 1);
     renderScans();
   });
+  if (params?.get('scan') === '1') {
+    history.replaceState(null, '', `#/doc/new?module=${encodeURIComponent(moduleId)}`);
+    setTimeout(() => document.getElementById('scan-btn')?.click(), 0);
+  }
   document.getElementById('scan-btn').addEventListener('click', () =>
     openScanner({
       toast,

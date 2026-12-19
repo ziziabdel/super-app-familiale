@@ -47,7 +47,7 @@ function isoIn(days) {
     assert.equal((await kitDl).suggestedFilename(), 'cle-de-secours.txt');
     await page.getByLabel("J'ai noté ma clé de secours en lieu sûr").check();
     await page.getByRole('button', { name: 'Accéder à mon coffre' }).click();
-    await page.getByRole('heading', { name: 'Famille Test' }).waitFor();
+    await page.getByRole('heading', { name: 'Accueil', exact: true }).waitFor();
     step('coffre créé, clé de secours affichée et téléchargeable');
 
     // 2. Ajout d'un enfant, hors du groupe Parents
@@ -88,7 +88,7 @@ function isoIn(days) {
     // 5. Accueil : alerte d'expiration + recherche (changement d'ancre, sans rechargement)
     await page.goto(`${BASE}#/`);
     await page.locator('section', { hasText: 'À surveiller' }).getByText('Passeport').waitFor();
-    await page.getByPlaceholder(/Rechercher/).fill('lea');
+    await page.getByLabel('Rechercher un document').fill('lea');
     await page.locator('#search-results').getByText('Acte de naissance').waitFor();
     await shot('05-accueil-recherche');
     step("alerte d'expiration sur l'accueil, recherche sans accents");
@@ -109,7 +109,7 @@ function isoIn(days) {
     await page.getByText('Mot de passe incorrect.').waitFor({ timeout: 20000 });
     await page.getByLabel('Mot de passe maître').fill(PW);
     await page.getByRole('button', { name: 'Déverrouiller' }).click();
-    await page.getByRole('heading', { name: 'Famille Test' }).waitFor({ timeout: 20000 });
+    await page.getByRole('heading', { name: 'Accueil', exact: true }).waitFor({ timeout: 20000 });
     step('verrouillage, refus du mauvais mot de passe, déverrouillage');
 
     // 8. Rien n'est stocké en clair
@@ -150,7 +150,7 @@ function isoIn(days) {
     await page2.getByRole('heading', { name: 'Coffre verrouillé' }).waitFor();
     await page2.getByLabel('Mot de passe maître').fill(PW);
     await page2.getByRole('button', { name: 'Déverrouiller' }).click();
-    await page2.getByRole('heading', { name: 'Famille Test' }).waitFor({ timeout: 20000 });
+    await page2.getByRole('heading', { name: 'Accueil', exact: true }).waitFor({ timeout: 20000 });
     await page2.goto(`${BASE}#/module/identite`);
     await page2.getByText('Passeport').first().waitFor();
     await page2.screenshot({ path: path.join(SHOTS, '08-ordinateur-papiers.png'), fullPage: true });
@@ -164,7 +164,7 @@ function isoIn(days) {
     await page.getByLabel('Nouveau mot de passe').fill('Nouveau-mot-de-passe-2027');
     await page.getByLabel('Confirmez').fill('Nouveau-mot-de-passe-2027');
     await page.getByRole('button', { name: 'Valider' }).click();
-    await page.getByRole('heading', { name: 'Famille Test' }).waitFor({ timeout: 20000 });
+    await page.getByRole('heading', { name: 'Accueil', exact: true }).waitFor({ timeout: 20000 });
     step('récupération par clé de secours et nouveau mot de passe');
 
     assert.deepEqual(errors, [], `erreurs dans la console : ${errors.join(' | ')}`);
