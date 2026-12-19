@@ -198,6 +198,9 @@ export function parseMRZ(text) {
     const a = lines[i];
     const b = lines[i + 1];
     const c = lines[i + 2];
+    // Une vraie bande contient toujours des « << » (séparateurs, remplissage) : une ligne de
+    // texte ordinaire collée sans espaces ne doit pas passer pour une bande MRZ.
+    if (![a, b, c].some((l) => l?.includes('<<'))) continue;
     if (/^P[A-Z0-9<]/.test(a) && b && a.length >= 40 && b.length >= 40) results.push(parseTD3(a, b));
     // Visa (vignette MRV-A sur 44 caractères, MRV-B sur 36) : mêmes champs que le passeport.
     else if (/^V[A-Z0-9<]/.test(a) && b && a.length >= 40 && b.length >= 40) results.push({ ...parseTD3(a, b), type: 'visa', format: 'MRV-A' });
@@ -459,7 +462,7 @@ const ROLE_LABELS =
 
 // Caractères que l'OCR confond avec des lettres à l'intérieur des mots : ZIZ| → ZIZI, C0LIN → COLIN.
 export function fixLetters(T) {
-  return T.replace(/([A-Z])[|!](?=[A-Z\s'-]|$)/gm, '$1I')
+  return T.replace(/([A-Z])[|!]{1,2}(?=[A-Z\s'-]|$)/gm, '$1I')
     .replace(/([A-Z]{2})1(?=[\s'-]|$)/gm, '$1I')
     .replace(/([A-Z])[|!1]([A-Z])/g, '$1I$2')
     .replace(/([A-Z])0([A-Z])/g, '$1O$2');

@@ -66,7 +66,7 @@ async function photo(browser, file, html, size = { width: 900, height: 1200 }) {
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  const LEPTONICA = /^Error in \w+: /; // diagnostics internes de Tesseract, sans effet
+  const LEPTONICA = /^Error in \w+: |Image too small to scale|Line cannot be recognized/; // diagnostics internes de Tesseract, sans effet
   page.on('console', (m) => m.type() === 'error' && !LEPTONICA.test(m.text()) && errors.push(m.text()));
   page.on('dialog', (d) => d.accept());
   const step = (msg) => console.log(`✓ ${msg}`);

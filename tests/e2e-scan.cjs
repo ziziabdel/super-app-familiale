@@ -37,7 +37,8 @@ async function makePhoto(browser, file, { tilt, title }) {
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  const LEPTONICA = /^Error in \w+: |Image too small to scale|Line cannot be recognized/; // messages internes du moteur de lecture
+  page.on('console', (m) => m.type() === 'error' && !LEPTONICA.test(m.text()) && errors.push(m.text()));
   page.on('dialog', (d) => d.accept());
   const shot = (name) => page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
   const step = (msg) => console.log(`✓ ${msg}`);

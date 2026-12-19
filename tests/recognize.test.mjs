@@ -303,3 +303,8 @@ test('visa sans bande lisible : reconnu par les mots-clés', () => {
   assert.equal(r.module, 'identite');
   assert.equal(r.expiryDate, '2027-03-15');
 });
+
+test('nom mal lu « ZIZ!| » : lu « Zizi »', () => {
+  const r = analyzeTexts(['Docteur Claire MARTIN\nMédecine générale\nMonsieur ZIZ!| Mohamed\nORDONNANCE\n1 comprimé matin, midi et soir'], []);
+  assert.equal(r.holderName, 'Zizi Mohamed');
+});

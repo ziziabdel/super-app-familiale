@@ -13,7 +13,10 @@ export function makeImage(width, height) {
 }
 
 // Image réduite en niveaux de gris (moyenne de quelques points par bloc).
-export function downscaleGray(img, maxSide) {
+// Avec paper = true, la valeur mesure « ressemble à du papier » : claire ET peu colorée.
+// Une page dans l'ombre reste grise (peu saturée) alors qu'une table en bois ou un tissu
+// est coloré : la page entière se détache du fond, même à moitié ombrée.
+export function downscaleGray(img, maxSide, paper = false) {
   const s = Math.min(1, maxSide / Math.max(img.width, img.height));
   const w = Math.max(1, Math.round(img.width * s));
   const h = Math.max(1, Math.round(img.height * s));
@@ -30,7 +33,10 @@ export function downscaleGray(img, maxSide) {
         for (let i = 0; i < 3; i++) {
           const sx = Math.min(img.width - 1, Math.floor((x + (i + 0.5) / 3) * bx));
           const k = (sy * img.width + sx) * 4;
-          sum += lum(d[k], d[k + 1], d[k + 2]);
+          const r = d[k];
+          const g = d[k + 1];
+          const b = d[k + 2];
+          sum += paper ? lum(r, g, b) - 1.6 * (Math.max(r, g, b) - Math.min(r, g, b)) : lum(r, g, b);
           n++;
         }
       }
@@ -71,7 +77,7 @@ export function otsu(gray) {
 // Détection automatique des 4 coins d'un document clair posé sur un fond plus sombre.
 // Renvoie [haut-gauche, haut-droit, bas-droit, bas-gauche] en pixels de l'image, ou null.
 export function detectCorners(img) {
-  const small = downscaleGray(img, 360);
+  const small = downscaleGray(img, 360, true);
   const { width: w, height: h, gray } = small;
   const t = otsu(gray);
   const mask = new Uint8Array(w * h);

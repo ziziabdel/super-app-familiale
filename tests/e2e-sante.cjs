@@ -60,7 +60,7 @@ async function shoot(browser, html, size, turn = 0) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
   const page = await context.newPage();
   const errors = [];
-  const LEPTONICA = /^Error in \w+: /; // diagnostics internes de Tesseract, sans effet
+  const LEPTONICA = /^Error in \w+: |Image too small to scale|Line cannot be recognized/; // diagnostics internes de Tesseract, sans effet
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && !LEPTONICA.test(m.text()) && errors.push(m.text()));
   page.on('dialog', (d) => d.accept());

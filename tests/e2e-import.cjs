@@ -85,7 +85,7 @@ const passportHTML = (m) => `<body style="margin:0;height:100vh;background:#2a20
   page.on('pageerror', (e) => errors.push(e.message));
   // Les diagnostics internes de Leptonica (bibliothèque d'image de Tesseract) du type
   // « Error in boxClipToRectangle: … » sont sans effet sur la lecture : on les ignore.
-  const LEPTONICA = /^Error in \w+: /;
+  const LEPTONICA = /^Error in \w+: |Image too small to scale|Line cannot be recognized/; // messages internes du moteur de lecture
   page.on('console', (m) => m.type() === 'error' && !LEPTONICA.test(m.text()) && errors.push(m.text()));
   page.on('dialog', (d) => d.accept());
   const step = (msg) => console.log(`✓ ${msg}`);
