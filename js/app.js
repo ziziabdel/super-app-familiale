@@ -1,6 +1,6 @@
 import * as C from './crypto.js';
 import * as S from './store.js';
-import { MODULES, ID_TYPES, HEALTH_TYPES, ROLES, RELATIONS, BUILTIN_GROUPS, typeLabel, roleLabel, relationLabel, moduleOfType, SPECIALTIES, specialtyLabel } from './modules.js';
+import { MODULES, TYPES_BY_MODULE, ROLES, RELATIONS, BUILTIN_GROUPS, typeLabel, roleLabel, relationLabel, moduleOfType, moduleName, typeExpires, SPECIALTIES, specialtyLabel } from './modules.js';
 import { expiryStatus, describeExpiry, formatDateFR, todayISO } from './dates.js';
 import { openScanner } from './scanner.js';
 import { analyzeTexts } from './recognize.js';
@@ -132,6 +132,16 @@ const ICON = {
   sparkle: svg('<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/>'),
   chev: svg('<path d="m9 5 7 7-7 7"/>'),
   download: svg('<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/>'),
+  money: svg('<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6.5 9.5v.01M17.5 14.5v.01"/>'),
+  work: svg('<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5h6v2M3 12h18"/>'),
+  umbrella: svg('<path d="M3 12a9 9 0 0 1 18 0z"/><path d="M12 12v6a2 2 0 0 0 4 0"/>'),
+  house: svg('<path d="M4 11 12 4l8 7"/><path d="M6 10v10h12V10M10 20v-5h4v5"/>'),
+  car: svg('<path d="M5 16V12l2-5h10l2 5v4"/><path d="M3 16h18v2H3z"/><circle cx="7.5" cy="16" r="1.5"/><circle cx="16.5" cy="16" r="1.5"/>'),
+  bag: svg('<path d="M5 8h14l-1 12H6z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/>'),
+  pen: svg('<path d="M4 20l4-1L19 8l-3-3L5 16z"/><path d="M14 7l3 3"/>'),
+  school: svg('<path d="M2 9l10-5 10 5-10 5z"/><path d="M6 11v5c3 2 9 2 12 0v-5"/>'),
+  plane: svg('<path d="M10 14 3 11l1-2 7 1 5-6h2l-2 7 5 2-1 2-6-1-3 6H9l1-6z"/>'),
+  paw: svg('<circle cx="7" cy="10" r="1.8"/><circle cx="17" cy="10" r="1.8"/><circle cx="10" cy="6" r="1.8"/><circle cx="14" cy="6" r="1.8"/><path d="M8 17c0-3 2-5 4-5s4 2 4 5c0 2-2 2-4 1.5C10 19 8 19 8 17z"/>'),
 };
 
 // ---------- Données ----------
@@ -161,7 +171,12 @@ async function loadAll() {
   for (const rec of await S.allRecords()) {
     const obj = await C.decryptJSON(state.dek, rec.iv, rec.ct);
     if (obj.kind === 'settings') state.settings = obj;
-    else collection(obj.kind)?.set(obj.id, obj);
+    else {
+      // Documents des versions précédentes (« Autre document » rangé dans Identité) : l'espace
+      // suit toujours le type.
+      if (obj.kind === 'doc' && obj.type) obj.module = moduleOfType(obj.type);
+      collection(obj.kind)?.set(obj.id, obj);
+    }
   }
 }
 
@@ -191,15 +206,28 @@ const groups = () => {
 };
 const memberName = (id) => state.members.get(id)?.name ?? 'Inconnu';
 const groupName = (id) => state.groups.get(id)?.name ?? 'Moi seul';
-const moduleIcon = (id) => (id === 'sante' ? ICON.health : ICON.id);
+const MODULE_ICONS = { identite: 'id', sante: 'health', finances: 'money', travail: 'work', assurances: 'umbrella', logement: 'house', vehicules: 'car', garanties: 'bag', contrats: 'pen', scolarite: 'school', voyages: 'plane', animaux: 'paw', divers: 'folder' };
+const moduleIcon = (id) => ICON[MODULE_ICONS[id]] ?? ICON.file;
 const isHealth = (type) => moduleOfType(type) === 'sante';
 const NEW_PERSON = '__new';
 
 // Liste des types, rangés par espace : le type choisi décide de l'espace du document.
 function typeOptions(selected) {
   const opts = (list) => list.map((t) => `<option value="${esc(t.id)}" ${t.id === selected ? 'selected' : ''}>${esc(t.label)}</option>`).join('');
-  return `<optgroup label="Identité et papiers">${opts(ID_TYPES)}</optgroup><optgroup label="Santé">${opts(HEALTH_TYPES)}</optgroup>`;
+  return MODULES.filter((m) => m.enabled && TYPES_BY_MODULE[m.id])
+    .map((m) => `<optgroup label="${esc(m.name)}">${opts(TYPES_BY_MODULE[m.id])}</optgroup>`)
+    .join('');
 }
+
+// Champs du document selon son espace : santé (médecin, date), identité (numéro, délivrance,
+// expiration), autres (organisme, date du document, échéance si le type en a une).
+function fieldKind(type) {
+  const mod = moduleOfType(type);
+  return mod === 'sante' ? 'sante' : mod === 'identite' ? 'identite' : 'autre';
+}
+const ISSUER_LABEL = { sante: 'Médecin ou établissement', identite: 'Délivré par', autre: 'Organisme, entreprise' };
+const DATE_LABEL = { sante: 'Date du document', identite: 'Date de délivrance', autre: 'Date du document' };
+const showExpiry = (type) => fieldKind(type) !== 'sante' && (fieldKind(type) === 'identite' || typeExpires(type));
 
 // Choix de la personne concernée, avec la possibilité d'en ajouter une nouvelle au foyer.
 // attr : 'name' (formulaire) ou 'data-f' (carte d'import).
@@ -221,26 +249,37 @@ function personField(attr, { ownerId, newName = '', newRelation = '' }) {
 }
 
 // Nom lu sur le document mais absent du foyer : on propose de l'ajouter, ou de l'ignorer.
-function personProposal(name, attr) {
+function personProposal(name, attr, hint) {
   return `<div class="person-suggest" role="group" aria-label="Personne absente du foyer">
-    <p>${ICON.users}<span><strong>${esc(name)}</strong>, lu sur le document, n’est pas dans votre foyer.</span></p>
+    <p>${ICON.users}<span><strong>${esc(name)}</strong>, lu sur le document, n’est pas dans votre foyer.${hint ? ` Lien probable : <strong>${esc(relationLabel(hint.relation))}</strong> (${esc(hint.reason)}).` : ''}</span></p>
     <div class="person-suggest-actions"><button type="button" class="btn small primary" ${attr}="add">${ICON.plus}<span>Ajouter au foyer</span></button><button type="button" class="btn small" ${attr}="ignore">Ne pas en tenir compte</button></div>
   </div>`;
 }
 
 // Retrouve un membre portant ce nom, ou le crée (rôle et groupe déduits du lien de parenté).
-async function ensureMember(name, relationId) {
+async function ensureMember(name, relationId, extra = {}) {
   const wanted = norm(name).trim();
   const found = members().find((m) => norm(m.name).trim() === wanted);
   if (found) return found.id;
   const rel = RELATIONS.find((r) => r.id === relationId) ?? RELATIONS.find((r) => r.id === 'autre');
-  const obj = { id: uid(), kind: 'member', name: name.trim(), role: rel.role === 'admin' ? 'adulte' : rel.role, relation: rel.id, color: state.members.size % 8 };
+  const obj = { id: uid(), kind: 'member', name: name.trim(), role: rel.role === 'admin' ? 'adulte' : rel.role, relation: rel.id, color: state.members.size % 8, birthDate: extra.birthDate || '', sex: extra.sex || '' };
   await save(obj);
   if (rel.parents) {
     const parents = state.groups.get(GROUP_IDS.parents);
     if (parents) await save({ ...parents, memberIds: [...new Set([...(parents.memberIds ?? []), obj.id])] });
   }
   return obj.id;
+}
+
+// Complète la fiche d'un membre avec ce que le document a appris (date de naissance, sexe,
+// lien de parenté manquant) : seulement si le nom lu correspond bien à ce membre.
+async function enrichMember(memberId, r) {
+  const m = state.members.get(memberId);
+  if (!m || !r || r.ownerId !== memberId) return;
+  const add = {};
+  if (r.birthDate && !m.birthDate) add.birthDate = r.birthDate;
+  if (r.sex && !m.sex) add.sex = r.sex;
+  if (Object.keys(add).length) await save({ ...m, ...add });
 }
 
 function groupMemberIds(group) {
@@ -286,11 +325,16 @@ function avatar(member) {
   return `<span class="avatar c${(member?.color ?? 0) % 8}" aria-hidden="true">${esc(initials)}</span>`;
 }
 
+// Badge d'échéance : pour les papiers qui expirent, ou dès qu'une date de fin est saisie.
+const hasBadge = (doc) => !!doc.expiryDate || showExpiry(doc.type);
+
 function docCard(doc) {
+  const kind = fieldKind(doc.type);
+  const detail = kind === 'sante' ? specialtyLabel(doc.specialty) || formatDateFR(doc.issueDate) : kind === 'identite' ? groupName(doc.visibility) : doc.issuer || formatDateFR(doc.issueDate);
   return `<a class="card doc-card" href="#/doc/${esc(doc.id)}">
-    <span class="doc-icon">${doc.module === 'sante' ? ICON.health : ICON.file}</span>
-    <span class="doc-main"><strong>${esc(docTitle(doc))}</strong><small>${[memberName(doc.ownerId), doc.module === 'sante' ? specialtyLabel(doc.specialty) || formatDateFR(doc.issueDate) : groupName(doc.visibility)].filter(Boolean).map(esc).join(' · ')}</small></span>
-    ${doc.module === 'sante' && !doc.expiryDate ? '' : badge(docStatus(doc))}
+    <span class="doc-icon">${kind === 'identite' ? ICON.file : moduleIcon(doc.module)}</span>
+    <span class="doc-main"><strong>${esc(docTitle(doc))}</strong><small>${[memberName(doc.ownerId), detail].filter(Boolean).map(esc).join(' · ')}</small></span>
+    ${hasBadge(doc) ? badge(docStatus(doc)) : ''}
   </a>`;
 }
 
@@ -298,7 +342,7 @@ function searchDocs(query) {
   const q = norm(query).trim();
   if (!q) return [];
   return [...state.docs.values()].filter((doc) =>
-    norm([docTitle(doc), typeLabel(doc.type), specialtyLabel(doc.specialty), doc.number, doc.issuer, doc.notes, memberName(doc.ownerId)].join(' ')).includes(q),
+    norm([docTitle(doc), typeLabel(doc.type), moduleName(doc.module), specialtyLabel(doc.specialty), doc.number, doc.issuer, doc.notes, memberName(doc.ownerId)].join(' ')).includes(q),
   );
 }
 
@@ -521,11 +565,13 @@ function viewHome() {
   const hour = new Date().getHours();
   const hello = hour >= 18 || hour < 5 ? 'Bonsoir' : 'Bonjour';
   const plural = (n, word) => `${word}${n > 1 ? 's' : ''}`;
-  const active = MODULES.filter((m) => m.enabled);
+  // Identité et Santé toujours ; les autres espaces dès qu'ils contiennent un document.
+  const docCount = (id) => [...state.docs.values()].filter((d) => d.module === id).length;
+  const active = MODULES.filter((m) => m.enabled && (m.always || docCount(m.id)));
   const upcoming = MODULES.filter((m) => !m.enabled);
   const moduleTiles = active
     .map((m) => {
-      const count = [...state.docs.values()].filter((d) => d.module === m.id).length;
+      const count = docCount(m.id);
       return `<a class="tile" href="#/module/${m.id}"><span class="tile-icon">${moduleIcon(m.id)}</span><span class="tile-arrow">${ICON.chev}</span><strong>${esc(m.name)}</strong><small>${count} ${plural(count, 'document')}</small></a>`;
     })
     .join('');
@@ -560,6 +606,7 @@ function viewHome() {
     <section>
       <h2>Mes espaces</h2>
       <div class="tiles">${moduleTiles}</div>
+      <p class="hint spaces-hint">Chaque document importé est rangé automatiquement : finances, travail, assurances, logement, véhicules, achats, contrats, scolarité, voyages… Un espace apparaît ici dès qu’il contient un document.</p>
     </section>
     <section>
       <details class="upcoming">
@@ -585,16 +632,20 @@ function viewModule(moduleId) {
   const mod = MODULES.find((m) => m.id === moduleId && m.enabled);
   if (!mod) return go('#/');
   const all = [...state.docs.values()].filter((d) => d.module === moduleId);
-  // Santé : filtre par spécialité (cardiologie, orthopédie…).
-  const specs = moduleId === 'sante' ? [...new Set(all.map((d) => d.specialty || ''))] : [];
-  const filter = moduleId === 'sante' && specs.includes(state.healthFilter) ? state.healthFilter : null;
-  const docs = filter === null ? all : all.filter((d) => (d.specialty || '') === filter);
+  // Classement dans l'espace : par spécialité en Santé (cardiologie, orthopédie…), par type ailleurs.
+  const health = moduleId === 'sante';
+  const keyOf = (d) => (health ? d.specialty || '' : d.type || '');
+  const labelOf = (k) => (health ? specialtyLabel(k) || 'Non précisée' : typeLabel(k));
+  const specs = [...new Set(all.map(keyOf))];
+  state.moduleFilter ??= {};
+  const filter = specs.includes(state.moduleFilter[moduleId]) ? state.moduleFilter[moduleId] : null;
+  const docs = filter === null ? all : all.filter((d) => keyOf(d) === filter);
   const chip = (value, label, n) => `<button type="button" class="chip ${value === filter ? 'on' : ''}" data-spec="${esc(value ?? '*')}" aria-pressed="${value === filter}">${esc(label)} <span>${n}</span></button>`;
   const chips =
-    specs.length > 1 || (specs.length === 1 && specs[0])
-      ? `<div class="chips" role="group" aria-label="Filtrer par spécialité">${chip(null, 'Toutes', all.length)}${specs
-          .sort((a, b) => (specialtyLabel(a) || 'zz').localeCompare(specialtyLabel(b) || 'zz', 'fr'))
-          .map((x) => chip(x, specialtyLabel(x) || 'Non précisée', all.filter((d) => (d.specialty || '') === x).length))
+    specs.length > 1 || (health && specs.length === 1 && specs[0])
+      ? `<div class="chips" role="group" aria-label="${health ? 'Filtrer par spécialité' : 'Filtrer par type'}">${chip(null, 'Tous', all.length)}${specs
+          .sort((a, b) => labelOf(a).localeCompare(labelOf(b), 'fr'))
+          .map((x) => chip(x, labelOf(x), all.filter((d) => keyOf(d) === x).length))
           .join('')}</div>`
       : '';
   const byOwner = members()
@@ -615,7 +666,9 @@ function viewModule(moduleId) {
             .join('')
         : mod.id === 'sante'
           ? `<div class="empty-state"><p>Aucun document de santé pour l'instant.</p><p class="muted">Importez ordonnances, résultats d’analyses, comptes rendus ou radios en photo ou en PDF : l’app reconnaît le type de document, le patient, le médecin et la date.</p></div>`
-          : `<div class="empty-state"><p>Aucun document pour l'instant.</p><p class="muted">Importez vos cartes d’identité, passeports ou permis en photo ou en PDF : l’app les reconnaît, remplit les dates, et vous prévient avant leur expiration.</p></div>`
+          : mod.id === 'identite'
+            ? `<div class="empty-state"><p>Aucun document pour l'instant.</p><p class="muted">Importez vos cartes d’identité, passeports ou permis en photo ou en PDF : l’app les reconnaît, remplit les dates, et vous prévient avant leur expiration.</p></div>`
+            : `<div class="empty-state"><p>Aucun document pour l'instant.</p><p class="muted">Importez vos documents en photo ou en PDF : l’app reconnaît leur type, la personne concernée, l’organisme et les dates, et les range ici.</p></div>`
     }
     <a class="fab" href="#/import" aria-label="Importer des documents">${ICON.upload}</a>
   `,
@@ -624,7 +677,7 @@ function viewModule(moduleId) {
   document.querySelector('.chips')?.addEventListener('click', (e) => {
     const b = e.target.closest('[data-spec]');
     if (!b) return;
-    state.healthFilter = b.dataset.spec === '*' ? null : b.dataset.spec;
+    state.moduleFilter[moduleId] = b.dataset.spec === '*' ? null : b.dataset.spec;
     render();
   });
 }
@@ -638,13 +691,14 @@ function viewDoc(id) {
     docTitle(doc),
     `
     <div class="card detail">
-      <div class="detail-head">${avatar(state.members.get(doc.ownerId))}<div><strong>${esc(memberName(doc.ownerId))}</strong><small>${esc(typeLabel(doc.type))}${state.members.get(doc.ownerId)?.relation && state.members.get(doc.ownerId).relation !== 'moi' ? ` · ${esc(relationLabel(state.members.get(doc.ownerId).relation))}` : ''}</small></div>${isHealth(doc.type) && !doc.expiryDate ? "" : badge(st)}</div>
+      <div class="detail-head">${avatar(state.members.get(doc.ownerId))}<div><strong>${esc(memberName(doc.ownerId))}</strong><small>${esc(typeLabel(doc.type))}${state.members.get(doc.ownerId)?.relation && state.members.get(doc.ownerId).relation !== 'moi' ? ` · ${esc(relationLabel(state.members.get(doc.ownerId).relation))}` : ''}</small></div>${hasBadge(doc) ? badge(st) : ''}</div>
       <dl>
+        ${row('Espace', moduleName(doc.module))}
         ${row('Spécialité', isHealth(doc.type) ? specialtyLabel(doc.specialty) : '')}
         ${row('Numéro', doc.number)}
-        ${row(isHealth(doc.type) ? 'Médecin ou établissement' : 'Délivré par', doc.issuer)}
-        ${row(isHealth(doc.type) ? 'Date du document' : 'Date de délivrance', formatDateFR(doc.issueDate))}
-        ${row("Date d'expiration", formatDateFR(doc.expiryDate))}
+        ${row(ISSUER_LABEL[fieldKind(doc.type)], doc.issuer)}
+        ${row(DATE_LABEL[fieldKind(doc.type)], formatDateFR(doc.issueDate))}
+        ${row(fieldKind(doc.type) === 'identite' ? "Date d'expiration" : 'Échéance, fin de validité', formatDateFR(doc.expiryDate))}
         ${row('Visible par', groupName(doc.visibility))}
         ${row('Notes', doc.notes)}
       </dl>
@@ -771,7 +825,7 @@ function viewDocForm(id, params) {
   if (id && !existing) return go('#/');
   const moduleId = existing?.module ?? params.get('module') ?? 'identite';
   const admin = members().find((m) => m.role === 'admin');
-  const doc = existing ?? { type: moduleId === 'sante' ? 'ordonnance' : 'cni', ownerId: params.get('owner') || admin?.id, visibility: GROUP_IDS.parents, files: [] };
+  const doc = existing ?? { type: (TYPES_BY_MODULE[moduleId] ?? TYPES_BY_MODULE.identite)[0].id, ownerId: params.get('owner') || admin?.id, visibility: GROUP_IDS.parents, files: [] };
   const opt = (value, label, selected) => `<option value="${esc(value)}" ${selected ? 'selected' : ''}>${esc(label)}</option>`;
   shell(
     existing ? 'Modifier le document' : 'Nouveau document',
@@ -793,7 +847,7 @@ function viewDocForm(id, params) {
       <label><span data-lbl="issuer">Délivré par</span><input name="issuer" maxlength="80" value="${esc(doc.issuer)}" placeholder="Ex. : Préfecture du Rhône"></label>
       <div class="row">
         <label><span data-lbl="issueDate">Date de délivrance</span><input name="issueDate" type="date" value="${esc(doc.issueDate)}"></label>
-        <label>Date d'expiration<input name="expiryDate" type="date" value="${esc(doc.expiryDate)}"></label>
+        <label data-expiry><span data-lbl="expiryDate">Date d'expiration</span><input name="expiryDate" type="date" value="${esc(doc.expiryDate)}"></label>
       </div>
       <label>Visible par<select name="visibility">${groups().map((g) => opt(g.id, g.name, g.id === doc.visibility)).join('')}</select></label>
       <p class="hint">Le titulaire voit toujours ses propres documents. Gérez les groupes dans l'onglet Foyer.</p>
@@ -815,12 +869,15 @@ function viewDocForm(id, params) {
   );
   const form = document.getElementById('doc-form');
   const adaptToType = () => {
-    const health = isHealth(form.elements.type.value);
-    form.querySelector('[data-lbl="issuer"]').textContent = health ? 'Médecin ou établissement' : 'Délivré par';
-    form.querySelector('[data-lbl="issueDate"]').textContent = health ? 'Date du document' : 'Date de délivrance';
-    form.elements.issuer.placeholder = health ? 'Ex. : Dr Martin, CHU de Lyon' : 'Ex. : Préfecture du Rhône';
-    form.querySelector('[data-id-only]').hidden = health;
-    form.querySelector('[data-health-only]').hidden = !health;
+    const type = form.elements.type.value;
+    const kind = fieldKind(type);
+    form.querySelector('[data-lbl="issuer"]').textContent = ISSUER_LABEL[kind];
+    form.querySelector('[data-lbl="issueDate"]').textContent = DATE_LABEL[kind];
+    form.querySelector('[data-lbl="expiryDate"]').textContent = kind === 'identite' ? "Date d'expiration" : 'Échéance, fin de validité';
+    form.elements.issuer.placeholder = { sante: 'Ex. : Dr Martin, CHU de Lyon', identite: 'Ex. : Préfecture du Rhône', autre: 'Ex. : Lydec, Wafa Assurance, école…' }[kind];
+    form.querySelector('[data-id-only]').hidden = kind === 'sante';
+    form.querySelector('[data-health-only]').hidden = kind !== 'sante';
+    form.querySelector('[data-expiry]').hidden = !showExpiry(type) && !form.elements.expiryDate.value;
   };
   const togglePerson = () => (form.querySelector('.new-person').hidden = form.elements.ownerId.value !== NEW_PERSON);
   form.elements.type.addEventListener('change', adaptToType);
@@ -844,6 +901,7 @@ function viewDocForm(id, params) {
   // ---- Reconnaissance automatique ----
   const box = document.getElementById('suggest');
   let run = 0;
+  let formResult = null;
   const memberList = members();
   const setField = (name, value) => {
     const el = form.elements[name];
@@ -872,12 +930,12 @@ function viewDocForm(id, params) {
       <dl>
         ${line('Personne', owner)}
         ${line('Numéro', r.number)}
-        ${line(r.module === 'sante' ? 'Médecin' : 'Délivré par', r.issuer)}
-        ${line(r.module === 'sante' ? 'Date' : 'Délivré le', formatDateFR(r.issueDate))}
-        ${line('Expire le', formatDateFR(r.expiryDate))}
+        ${line('Rangé dans', moduleName(r.module))}
+        ${line(ISSUER_LABEL[fieldKind(r.type)], r.issuer)}
+        ${line(DATE_LABEL[fieldKind(r.type)], formatDateFR(r.issueDate))}
+        ${line(fieldKind(r.type) === 'identite' ? 'Expire le' : 'Échéance', formatDateFR(r.expiryDate))}
       </dl>
-      ${r.futureModule ? `<p class="hint">L’espace « ${esc(r.futureModule)} » arrive bientôt : ce document sera rangé dans « Autre document » en attendant.</p>` : ''}
-      ${r.holderName && !owner ? personProposal(r.holderName, 'data-sg-person') : ''}
+      ${r.holderName && !owner ? personProposal(r.holderName, 'data-sg-person', r.relationHint) : ''}
       <div class="suggest-actions"><button type="button" class="btn primary" data-sg="apply">${ICON.check}<span>Valider et remplir</span></button><button type="button" class="btn" data-sg="close">Ignorer</button></div>`;
     box._addPerson = null;
     box._result = r;
@@ -888,7 +946,8 @@ function viewDocForm(id, params) {
       box._addPerson = choice === 'add';
       const p = box.querySelector('.person-suggest');
       p.className = 'person-suggest decided';
-      p.innerHTML = `<p>${ICON.check}<span>${choice === 'add' ? `${esc(box._result.holderName)} sera ajouté(e) au foyer : choisissez le lien de parenté après « Valider et remplir ».` : 'Ce nom ne sera pas pris en compte.'}</span></p>`;
+      const hint = box._result.relationHint;
+      p.innerHTML = `<p>${ICON.check}<span>${choice === 'add' ? `${esc(box._result.holderName)} sera ajouté(e) au foyer${hint ? ` comme ${esc(relationLabel(hint.relation).toLowerCase())} : vérifiez le lien` : ' : choisissez le lien de parenté'} après « Valider et remplir ».` : 'Ce nom ne sera pas pris en compte.'}</span></p>`;
       return;
     }
     const a = e.target.closest('[data-sg]')?.dataset.sg;
@@ -901,6 +960,7 @@ function viewDocForm(id, params) {
       else if (r.holderName && box._addPerson) {
         setField('ownerId', NEW_PERSON);
         setField('newName', r.holderName);
+        if (r.relationHint) setField('newRelation', r.relationHint.relation);
         togglePerson();
       }
       setField('number', r.number);
@@ -923,7 +983,8 @@ function viewDocForm(id, params) {
     try {
       const texts = await readImages(blobs.slice(0, 3));
       if (id !== run || !box.isConnected) return;
-      showSuggestion(analyzeTexts(texts, memberList));
+      formResult = analyzeTexts(texts, memberList);
+      showSuggestion(formResult);
     } catch (err) {
       console.warn('OCR', err);
       if (id !== run || !box.isConnected) return;
@@ -974,7 +1035,10 @@ function viewDocForm(id, params) {
       for (const s of scans) toStore.push({ bytes: new Uint8Array(await s.file.arrayBuffer()), mime: s.file.type, name: s.file.name });
       for (const file of newFiles) toStore.push(await prepareFile(file));
       for (const prepared of toStore) kept.push(await encryptAndStore(prepared));
-      const ownerId = newPerson ? await ensureMember(String(f.get('newName')), f.get('newRelation')) : f.get('ownerId');
+      const ownerId = newPerson
+        ? await ensureMember(String(f.get('newName')), f.get('newRelation'), norm(f.get('newName')).trim() === norm(formResult?.holderName).trim() ? formResult : {})
+        : f.get('ownerId');
+      if (!newPerson) await enrichMember(ownerId, formResult);
       const obj = {
         ...(existing ?? { id: uid(), kind: 'doc', createdAt: new Date().toISOString() }),
         module: moduleOfType(f.get('type')),
@@ -1086,6 +1150,8 @@ function viewMemberForm(id) {
       ${isAdmin ? '' : `<label>Lien de parenté<select name="relation"><option value="">Choisir…</option>${RELATIONS.filter((r) => r.id !== 'moi')
         .map((r) => `<option value="${r.id}" ${r.id === existing?.relation ? 'selected' : ''}>${esc(r.label)}</option>`)
         .join('')}</select></label>`}
+      <label>Date de naissance (facultatif)<input name="birthDate" type="date" value="${esc(existing?.birthDate)}"></label>
+      <p class="hint">Sert à deviner le lien de parenté des personnes lues sur les documents. Elle est remplie toute seule quand vous importez une pièce d’identité.</p>
       <label>Rôle<select name="role" ${isAdmin ? 'disabled' : ''}>${roleOptions}</select></label>
       ${isAdmin ? '' : `<label class="check"><input type="checkbox" name="parents" ${inParents || !existing ? 'checked' : ''}> Fait partie du groupe « Parents »</label><p class="hint">Décochez pour un enfant : il ne verra pas les documents réservés aux parents.</p>`}
       <div class="actions">
@@ -1114,8 +1180,8 @@ function viewMemberForm(id) {
     const f = new FormData(form);
     const relation = isAdmin ? 'moi' : f.get('relation') || '';
     const obj = existing
-      ? { ...existing, name: f.get('name').trim(), role: isAdmin ? 'admin' : f.get('role'), relation }
-      : { id: uid(), kind: 'member', name: f.get('name').trim(), role: f.get('role'), relation, color: state.members.size % 8 };
+      ? { ...existing, name: f.get('name').trim(), role: isAdmin ? 'admin' : f.get('role'), relation, birthDate: f.get('birthDate') || '' }
+      : { id: uid(), kind: 'member', name: f.get('name').trim(), role: f.get('role'), relation, birthDate: f.get('birthDate') || '', color: state.members.size % 8 };
     await save(obj);
     if (!isAdmin) {
       const ids = new Set(parents.memberIds);
@@ -1287,7 +1353,8 @@ function importDefaults(item) {
     specialty: r?.specialty ?? '',
     ownerId: r?.ownerId ?? admin?.id,
     newName: unknown ? r.holderName : '',
-    newRelation: '',
+    // Lien de parenté deviné (nom de famille, âge, « fils de… ») : proposé, à confirmer.
+    newRelation: unknown ? (r.relationHint?.relation ?? '') : '',
     proposal: unknown ? 'ask' : '',
     number: r?.number ?? '',
     issuer: r?.issuer ?? '',
@@ -1324,6 +1391,7 @@ function importStatus(item) {
   if (!item.fields.include) return '<span class="badge muted">Ne sera pas importé</span>';
   if (item.diag?.error) return '<span class="badge bad">Lecture échouée</span>';
   if (!item.result) return item.kind === 'other' ? '<span class="badge muted">À compléter</span>' : '<span class="badge bad">Non reconnu</span>';
+  if (item.result.confidence === 'faible') return '<span class="badge warn">À classer</span>';
   return item.result.confidence === 'sure' ? '<span class="badge good">Lecture sûre</span>' : '<span class="badge warn">À vérifier</span>';
 }
 
@@ -1345,6 +1413,8 @@ function importReason(item) {
     return box('bad', 'Aucun texte lisible : la photo est peut-être floue, trop sombre, coupée ou prise de trop loin. Reprenez-la bien à plat, avec de la lumière et le document en entier.', rescan + replace + retry);
   if (!item.result) return box('warn', 'Du texte a été lu, mais je n’ai pas reconnu le type de document. Choisissez-le dans la liste « Type » et complétez les informations.', retry + rescan);
   const r = item.result;
+  if (r.confidence === 'faible')
+    return box('warn', 'Texte lu, mais type de document non reconnu : il sera rangé dans « Autres documents ». Choisissez un type plus précis dans la liste si vous le connaissez.', retry + rescan);
   const missing = [];
   if (!r.ownerId && !r.holderName) missing.push('la personne concernée');
   if (r.module === 'sante' && !r.issueDate) missing.push('la date du document');
@@ -1356,10 +1426,35 @@ function importReason(item) {
 
 function importCard(item, i) {
   const f = item.fields;
+  const thumb = item.thumbUrl ? `<img src="${item.thumbUrl}" alt="">` : ICON.file;
+  // Déjà enregistré (validation document par document) : on peut encore l'annuler.
+  if (item.saved) {
+    const doc = state.docs.get(item.saved.docId);
+    return `<article class="imp-card saved" id="imp-${item.id}" data-i="${i}">
+      <div class="imp-head">
+        <span class="imp-thumb">${thumb}</span>
+        <span class="imp-name"><strong>${esc(doc ? docTitle(doc) : item.file.name)}</strong><small>${esc([item.file.name, doc ? memberName(doc.ownerId) : '', doc ? moduleName(doc.module) : ''].filter(Boolean).join(' · '))}</small><span class="badge good">${ICON.check} Enregistré</span></span>
+        <button type="button" class="btn small" data-imp-act="undo">Annuler l’import</button>
+      </div>
+    </article>`;
+  }
   const ready = item.status === 'done';
   const skipped = ready && !f.include;
-  const thumb = item.thumbUrl ? `<img src="${item.thumbUrl}" alt="">` : ICON.file;
+  const kind = ready ? fieldKind(f.type) : '';
   const specialtyOpts = `<option value="">Non précisée</option>${SPECIALTIES.map((x) => `<option value="${x.id}" ${x.id === f?.specialty ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}`;
+  const fields = !ready
+    ? ''
+    : kind === 'sante'
+      ? `<label>Date du document<input data-f="issueDate" type="date" value="${esc(f.issueDate)}"></label>
+      <label>Médecin ou établissement<input data-f="issuer" value="${esc(f.issuer)}" maxlength="80" placeholder="Facultatif"></label>`
+      : kind === 'identite'
+        ? `<label>Numéro<input data-f="number" value="${esc(f.number)}" maxlength="60" autocomplete="off"></label>
+      <label>Expire le<input data-f="expiryDate" type="date" value="${esc(f.expiryDate)}"></label>
+      <label>Délivré le<input data-f="issueDate" type="date" value="${esc(f.issueDate)}"></label>`
+        : `<label>Organisme, entreprise<input data-f="issuer" value="${esc(f.issuer)}" maxlength="80" placeholder="Facultatif"></label>
+      <label>Date du document<input data-f="issueDate" type="date" value="${esc(f.issueDate)}"></label>
+      ${showExpiry(f.type) ? `<label>Échéance, fin de validité<input data-f="expiryDate" type="date" value="${esc(f.expiryDate)}"></label>` : ''}
+      <label>Numéro, référence<input data-f="number" value="${esc(f.number)}" maxlength="60" autocomplete="off" placeholder="Facultatif"></label>`;
   return `<article class="imp-card ${item.status}${skipped ? ' skipped' : ''}" id="imp-${item.id}" data-i="${i}">
     <div class="imp-head">
       <span class="imp-thumb">${thumb}</span>
@@ -1370,22 +1465,16 @@ function importCard(item, i) {
     ${skipped ? '' : importReason(item)}
     ${
       ready && !skipped
-        ? `<div class="imp-fields">
+        ? `<p class="imp-class">${moduleIcon(moduleOfType(f.type))}<span>Rangé dans <strong>${esc(moduleName(moduleOfType(f.type)))}</strong></span></p>
+    <div class="imp-fields">
       <label>Type<select data-f="type">${typeOptions(f.type)}</select></label>
-      ${isHealth(f.type) ? `<label>Spécialité<select data-f="specialty">${specialtyOpts}</select></label>` : ''}
-      ${f.proposal === 'ask' ? personProposal(f.newName, 'data-imp-person') : ''}
-      <div class="imp-person">${personField('data-f', f)}</div>
-      ${
-        isHealth(f.type)
-          ? `<label>Date du document<input data-f="issueDate" type="date" value="${esc(f.issueDate)}"></label>
-      <label>Médecin ou établissement<input data-f="issuer" value="${esc(f.issuer)}" maxlength="80" placeholder="Facultatif"></label>`
-          : `<label>Numéro<input data-f="number" value="${esc(f.number)}" maxlength="60" autocomplete="off"></label>
-      <label>Expire le<input data-f="expiryDate" type="date" value="${esc(f.expiryDate)}"></label>
-      <label>Délivré le<input data-f="issueDate" type="date" value="${esc(f.issueDate)}"></label>`
-      }
+      ${kind === 'sante' ? `<label>Spécialité<select data-f="specialty">${specialtyOpts}</select></label>` : ''}
+      ${f.proposal === 'ask' ? personProposal(f.newName, 'data-imp-person', item.result?.relationHint) : ''}
+      <div class="imp-person">${personField('data-f', f)}${f.ownerId === NEW_PERSON && item.result?.relationHint && f.newRelation === item.result.relationHint.relation ? `<p class="hint rel-hint">Lien proposé d’après le document : ${esc(item.result.relationHint.reason)}. Modifiez-le s’il est faux.</p>` : ''}</div>
+      ${fields}
       <label class="imp-wide">Intitulé<input data-f="title" value="${esc(f.title)}" maxlength="80" placeholder="Facultatif"></label>
     </div>
-    ${item.result?.futureModule ? `<p class="hint">Ressemble à : ${esc(item.result.titleHint)}. L’espace « ${esc(item.result.futureModule)} » arrive bientôt ; rangé dans « Autre document » en attendant.</p>` : ''}`
+    <div class="imp-card-actions"><button type="button" class="btn small" data-imp-act="skip">Ne pas importer</button><button type="button" class="btn small primary" data-imp-act="save">${ICON.check}<span>Enregistrer ce document</span></button></div>`
         : ''
     }
   </article>`;
@@ -1402,15 +1491,17 @@ function viewImport(params) {
       <h2>Ajoutez vos documents</h2>
       <p class="muted">Photos ou PDF, plusieurs à la fois. ${autoOn ? 'Chacun est analysé automatiquement, sur votre appareil : vous n’avez plus qu’à valider.' : 'La lecture automatique est désactivée dans les Réglages.'}</p>
       <div class="drop-actions">
-        <label class="btn primary big file-btn">${ICON.upload}<span>Choisir des photos ou des PDF</span><input type="file" id="imp-files" accept="${FILE_ACCEPT}" multiple aria-label="Choisir des photos ou des PDF"></label>
+        <label class="btn primary big file-btn">${ICON.camera}<span>Choisir plusieurs photos</span><input type="file" id="imp-photos" accept="image/*" multiple aria-label="Choisir plusieurs photos dans la photothèque"></label>
+        <label class="btn big file-btn">${ICON.upload}<span>PDF et autres fichiers</span><input type="file" id="imp-files" accept="${FILE_ACCEPT}" multiple aria-label="Choisir des PDF ou d’autres fichiers"></label>
         <button type="button" class="btn big" id="imp-scan">${ICON.camera}<span>Scanner un document</span></button>
       </div>
+      <p class="hint">Dans la photothèque, touchez les photos une à une pour en sélectionner plusieurs, puis « Ajouter ». Chaque photo devient un document.</p>
       <p class="drop-pc">Sur ordinateur, vous pouvez aussi glisser les fichiers ici.</p>
     </section>
     <section id="imp-list-wrap" hidden>
       <div class="section-head"><h2>À valider <span class="count-pill" id="imp-count"></span></h2>
         <label class="imp-vis">Visible par<select id="imp-vis">${groups().map((g) => `<option value="${esc(g.id)}" ${g.id === importer.visibility ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label></div>
-      <p class="hint imp-help">Décochez « Importer » pour laisser un document de côté. Le choix de la personne vaut pour les autres documents au même nom.</p>
+      <p class="hint imp-help">Validez chaque document avec « Enregistrer ce document » (vous pourrez encore l’annuler), ou tous d’un coup en bas. Le choix de la personne vaut pour les autres documents au même nom.</p>
       <div id="imp-list" class="imp-list"></div>
       <p class="imp-cancel"><button type="button" class="btn small danger" id="imp-cancel">Annuler l’import</button></p>
     </section>
@@ -1436,24 +1527,94 @@ function viewImport(params) {
   const updateBar = () => {
     const bar = document.getElementById('imp-bar');
     if (!bar) return;
-    const ok = importer.items.filter((x) => x.status === 'done' && x.fields.include);
+    const ok = importer.items.filter((x) => !x.saved && x.status === 'done' && x.fields.include);
+    const saved = importer.items.filter((x) => x.saved).length;
     const pending = importer.items.filter((x) => x.status === 'wait' || x.status === 'busy').length;
     bar.hidden = !importer.items.length;
     const btn = document.getElementById('imp-save');
-    btn.disabled = pending > 0 || !ok.length;
+    btn.disabled = pending > 0 || (!ok.length && !saved);
     btn.innerHTML = pending
       ? `<span class="spinner tiny" aria-hidden="true"></span><span>Analyse en cours (${importer.items.length - pending}/${importer.items.length})…</span>`
       : ok.length
-        ? `${ICON.check}<span>Valider et enregistrer ${ok.length} document${ok.length > 1 ? 's' : ''}</span>`
-        : '<span>Aucun document à enregistrer</span>';
+        ? `${ICON.check}<span>Enregistrer ${ok.length} document${ok.length > 1 ? 's' : ''}${saved ? ` restant${ok.length > 1 ? 's' : ''}` : ''}</span>`
+        : saved
+          ? `${ICON.check}<span>Terminer (${saved} enregistré${saved > 1 ? 's' : ''})</span>`
+          : '<span>Aucun document à enregistrer</span>';
   };
+
+  // Enregistre un document de la liste. Renvoie ce qu'il faut pour l'annuler.
+  const saveItem = async (item) => {
+    const prepared = item.fromScan
+      ? { bytes: new Uint8Array(await item.file.arrayBuffer()), mime: item.file.type, name: item.file.name }
+      : await prepareFile(item.file);
+    const meta = await encryptAndStore(prepared);
+    const f = item.fields;
+    const r = item.result;
+    let memberId = '';
+    let ownerId = f.ownerId;
+    if (f.ownerId === NEW_PERSON) {
+      const before = state.members.size;
+      const fromDoc = r?.holderName && norm(r.holderName).trim() === norm(f.newName).trim();
+      ownerId = await ensureMember(f.newName, f.newRelation, fromDoc ? r : {});
+      if (state.members.size > before) memberId = ownerId;
+      // Les autres documents de cette personne la retrouvent dans le foyer.
+      const key = readNameKey(item) || norm(f.newName).trim();
+      importer.decisions.set(key, { ownerId, newName: '', newRelation: '' });
+      for (const other of importer.items) {
+        if (other === item || other.saved || !other.fields) continue;
+        const same = readNameKey(other) === key || (other.fields.ownerId === NEW_PERSON && norm(other.fields.newName).trim() === norm(f.newName).trim());
+        if (same) Object.assign(other.fields, { ownerId, newName: '', newRelation: '', proposal: '' });
+      }
+    } else await enrichMember(ownerId, r);
+    const health = isHealth(f.type);
+    const doc = {
+      id: uid(),
+      kind: 'doc',
+      module: moduleOfType(f.type),
+      createdAt: new Date().toISOString(),
+      type: f.type,
+      specialty: health ? f.specialty : '',
+      ownerId,
+      title: f.title.trim(),
+      number: health ? '' : f.number.trim(),
+      issuer: f.issuer.trim(),
+      issueDate: f.issueDate,
+      expiryDate: showExpiry(f.type) ? f.expiryDate : '',
+      visibility: importer.visibility,
+      notes: '',
+      files: [meta],
+    };
+    await save(doc);
+    item.saved = { docId: doc.id, fileId: meta.id, memberId };
+    return doc;
+  };
+
+  // Annule l'import d'un document déjà enregistré (et la personne ajoutée pour lui seul).
+  const undoItem = async (item) => {
+    const { docId, fileId, memberId } = item.saved;
+    const doc = state.docs.get(docId);
+    if (fileId) await S.deleteBlob(fileId);
+    if (doc) await remove(doc);
+    if (memberId && ![...state.docs.values()].some((d) => d.ownerId === memberId)) {
+      const m = state.members.get(memberId);
+      if (m) {
+        for (const g of state.groups.values()) if (g.memberIds?.includes(memberId)) await save({ ...g, memberIds: g.memberIds.filter((x) => x !== memberId) });
+        await remove(m);
+        for (const other of importer.items) if (other.fields?.ownerId === memberId && !other.saved) importDefaults(other);
+        importer.decisions.clear();
+      }
+    }
+    item.saved = null;
+  };
+
+  const missingPerson = (x) => x.fields.ownerId === NEW_PERSON && (!x.fields.newName.trim() || !x.fields.newRelation);
 
   const process = async () => {
     if (importer.running) return;
     importer.running = true;
     try {
       for (const item of importer.items) {
-        if (item.status !== 'wait') continue;
+        if (item.status !== 'wait' || item.saved) continue;
         item.status = 'busy';
         updateCard(item);
         item.diag = { auto: autoOn, ocr: ocrSupported(), textChars: 0, error: '' };
@@ -1526,10 +1687,11 @@ function viewImport(params) {
     process();
   };
 
-  document.getElementById('imp-files').addEventListener('change', (e) => {
-    addFiles([...e.target.files]);
-    e.target.value = '';
-  });
+  for (const input of ['imp-files', 'imp-photos'])
+    document.getElementById(input).addEventListener('change', (e) => {
+      addFiles([...e.target.files]);
+      e.target.value = '';
+    });
   const drop = document.getElementById('drop');
   drop.addEventListener('dragover', (e) => {
     e.preventDefault();
@@ -1546,12 +1708,13 @@ function viewImport(params) {
   document.getElementById('imp-scan').addEventListener('click', scan);
   document.getElementById('imp-vis').addEventListener('change', (e) => (importer.visibility = e.target.value));
   document.getElementById('imp-cancel').addEventListener('click', () => {
-    if (!confirm('Annuler l’import ? Les documents de la liste ne seront pas enregistrés.')) return;
+    const saved = importer.items.filter((x) => x.saved).length;
+    if (!confirm(`Annuler l’import ? Les documents encore dans la liste ne seront pas enregistrés.${saved ? ` Les ${saved} déjà enregistrés un par un sont conservés (touchez « Annuler l’import » sur leur carte pour les retirer).` : ''}`)) return;
     for (const x of importer.items) if (x.thumbUrl) URL.revokeObjectURL(x.thumbUrl);
     importer.items = [];
     importer.decisions.clear();
     renderAll();
-    toast('Import annulé : rien n’a été enregistré.');
+    toast(saved ? `Import arrêté : ${saved} document${saved > 1 ? 's' : ''} déjà enregistré${saved > 1 ? 's' : ''} conservé${saved > 1 ? 's' : ''}.` : 'Import annulé : rien n’a été enregistré.');
   });
 
   const refresh = (items) => items.forEach(updateCard);
@@ -1571,6 +1734,30 @@ function viewImport(params) {
     if (act) {
       const item = itemOf(act);
       if (!item) return;
+      if (act.dataset.impAct === 'skip') {
+        item.fields.include = false;
+        return updateCard(item);
+      }
+      if (act.dataset.impAct === 'save' || act.dataset.impAct === 'undo') {
+        if (act.dataset.impAct === 'save' && missingPerson(item)) return toast('Indiquez le nom et le lien de parenté de la personne concernée.', 'error');
+        act.disabled = true;
+        (async () => {
+          try {
+            if (act.dataset.impAct === 'save') {
+              const doc = await saveItem(item);
+              toast(`Enregistré dans « ${moduleName(doc.module)} ».`, 'success');
+            } else {
+              await undoItem(item);
+              toast('Import annulé pour ce document : il a été retiré du coffre.');
+            }
+          } catch (err) {
+            console.error(err);
+            toast(act.dataset.impAct === 'save' ? "Impossible d'enregistrer ce document." : "Impossible d'annuler cet import.", 'error');
+          }
+          renderAll();
+        })();
+        return;
+      }
       if (act.dataset.impAct === 'retry') replaceFile(item, item.file, { images: item.fromScan ? item.images : undefined, pages: item.pages, fromScan: item.fromScan });
       if (act.dataset.impAct === 'rescan') openScanner({ toast, onDone: (r) => replaceFile(item, r.file, { images: r.images, pages: r.pages, fromScan: true }) });
       return;
@@ -1606,50 +1793,26 @@ function viewImport(params) {
 
   document.getElementById('imp-save').addEventListener('click', async (e) => {
     const btn = e.currentTarget;
-    const ready = importer.items.filter((x) => x.status === 'done' && x.fields.include);
-    if (!ready.length) return;
-    const skipped = importer.items.length - ready.length;
-    const missing = ready.find((x) => x.fields.ownerId === NEW_PERSON && (!x.fields.newName.trim() || !x.fields.newRelation));
+    const ready = importer.items.filter((x) => !x.saved && x.status === 'done' && x.fields.include);
+    const savedBefore = importer.items.filter((x) => x.saved);
+    if (!ready.length && !savedBefore.length) return;
+    const skipped = importer.items.filter((x) => !x.saved).length - ready.length;
+    const missing = ready.find(missingPerson);
     if (missing) {
       document.getElementById(`imp-${missing.id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
       return toast(`« ${missing.file.name} » : indiquez le nom et le lien de parenté de la personne concernée.`, 'error');
     }
     btn.disabled = true;
     btn.innerHTML = '<span class="spinner tiny" aria-hidden="true"></span><span>Chiffrement et enregistrement…</span>';
-    const modulesSaved = new Set();
+    const modulesSaved = new Set(savedBefore.map((x) => state.docs.get(x.saved.docId)?.module).filter(Boolean));
     try {
-      for (const item of ready) {
-        const prepared = item.fromScan
-          ? { bytes: new Uint8Array(await item.file.arrayBuffer()), mime: item.file.type, name: item.file.name }
-          : await prepareFile(item.file);
-        const meta = await encryptAndStore(prepared);
-        const f = item.fields;
-        const ownerId = f.ownerId === NEW_PERSON ? await ensureMember(f.newName, f.newRelation) : f.ownerId;
-        const health = isHealth(f.type);
-        modulesSaved.add(moduleOfType(f.type));
-        await save({
-          id: uid(),
-          kind: 'doc',
-          module: moduleOfType(f.type),
-          createdAt: new Date().toISOString(),
-          type: f.type,
-          specialty: health ? f.specialty : '',
-          ownerId,
-          title: f.title.trim(),
-          number: health ? '' : f.number.trim(),
-          issuer: f.issuer.trim(),
-          issueDate: f.issueDate,
-          expiryDate: health ? '' : f.expiryDate,
-          visibility: importer.visibility,
-          notes: '',
-          files: [meta],
-        });
-        importer.items = importer.items.filter((x) => x !== item);
-      }
+      for (const item of ready) modulesSaved.add((await saveItem(item)).module);
+      const total = ready.length + savedBefore.length;
       // Les documents décochés sont abandonnés : l'import est terminé.
+      for (const x of importer.items) if (x.thumbUrl) URL.revokeObjectURL(x.thumbUrl);
       importer.items = [];
       importer.decisions.clear();
-      toast(`${ready.length} document${ready.length > 1 ? 's enregistrés' : ' enregistré'}${skipped ? ` · ${skipped} non importé${skipped > 1 ? 's' : ''}` : ''}.`, 'success');
+      toast(`${total} document${total > 1 ? 's enregistrés' : ' enregistré'}${skipped ? ` · ${skipped} non importé${skipped > 1 ? 's' : ''}` : ''}.`, 'success');
       go(modulesSaved.size === 1 ? `#/module/${[...modulesSaved][0]}` : '#/');
     } catch (err) {
       console.error(err);

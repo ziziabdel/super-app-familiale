@@ -111,8 +111,8 @@ const passportHTML = (m) => `<body style="margin:0;height:100vh;background:#2a20
     await page.getByRole('heading', { name: 'Ajoutez vos documents' }).waitFor();
     await page.screenshot({ path: path.join(SHOTS, '40-import-accueil.png') });
     const t0 = Date.now();
-    await page.getByLabel('Choisir des photos ou des PDF').setInputFiles(files);
-    await page.getByRole('button', { name: /Valider et enregistrer 4 documents/ }).waitFor({ timeout: 120000 });
+    await page.getByLabel('Choisir des PDF ou d’autres fichiers').setInputFiles(files);
+    await page.getByRole('button', { name: /Enregistrer 4 documents/ }).waitFor({ timeout: 120000 });
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
     await page.screenshot({ path: path.join(SHOTS, '41-import-a-valider.png'), fullPage: true });
     step(`4 fichiers importés d'un coup et analysés (${secs} s)`);
@@ -129,10 +129,10 @@ const passportHTML = (m) => `<body style="margin:0;height:100vh;background:#2a20
     assert.equal(await val('permis.jpg', 'expiryDate'), '2034-07-05');
     step('permis : type et date de fin de validité');
 
-    assert.equal(await val('avis-impot-2025.pdf', 'type'), 'autre');
+    assert.equal(await val('avis-impot-2025.pdf', 'type'), 'impot');
     assert.equal(await val('avis-impot-2025.pdf', 'title'), 'Avis d’impôt');
     assert.match(await card('avis-impot-2025.pdf').innerText(), /Finances et impôts/);
-    step('PDF numérique : texte lu directement, reconnu comme avis d’impôt');
+    step('PDF numérique : texte lu directement, avis d’impôt rangé dans « Finances et impôts »');
 
     assert.equal(await val('contrat_location.docx', 'type'), 'autre');
     assert.equal(await val('contrat_location.docx', 'title'), 'contrat location');
@@ -141,25 +141,42 @@ const passportHTML = (m) => `<body style="margin:0;height:100vh;background:#2a20
     // Correction manuelle d'un champ avant validation.
     await card('permis.jpg').locator('[data-f="number"]').fill('PERMIS-123');
     await card('contrat_location.docx').getByRole('button', { name: /Retirer/ }).click();
-    await page.getByRole('button', { name: /Valider et enregistrer 3 documents/ }).waitFor();
+    await page.getByRole('button', { name: /Enregistrer 3 documents/ }).waitFor();
 
     // Scan depuis l'écran d'import : s'ajoute à la liste et est analysé.
     await page.getByRole('button', { name: 'Scanner un document' }).click();
     await page.locator('.scanner input[capture]').setInputFiles(path.join(SHOTS, 'photo-passeport-karim.jpg'));
-    await page.getByRole('button', { name: 'Suivant' }).click();
+    await page.locator('.scan-page, .scan-quad').first().waitFor({ timeout: 30000 });
+    if (await page.locator('.scan-quad').isVisible()) await page.getByRole('button', { name: 'Suivant' }).click();
     await page.getByRole('button', { name: 'Valider la page' }).click({ timeout: 30000 });
     await page.getByRole('button', { name: 'Terminer (1 page)' }).click();
-    await page.getByRole('button', { name: /Valider et enregistrer 4 documents/ }).waitFor({ timeout: 60000 });
+    await page.getByRole('button', { name: /Enregistrer 4 documents/ }).waitFor({ timeout: 60000 });
     const scanCard = page.locator('.imp-card', { hasText: 'scan-' });
     assert.equal(await scanCard.locator('[data-f="type"]').inputValue(), 'passeport');
     assert.equal(await scanCard.locator('[data-f="ownerId"] option:checked').innerText(), 'Karim');
     step('scan ajouté à la liste et reconnu (passeport de Karim)');
 
-    await page.getByRole('button', { name: /Valider et enregistrer 4 documents/ }).click();
+    // Validation document par document, puis annulation de cet import.
+    await card('permis.jpg').getByRole('button', { name: 'Enregistrer ce document' }).click();
+    await card('permis.jpg').getByText('Enregistré').waitFor({ timeout: 30000 });
+    await page.getByRole('button', { name: /Enregistrer 3 documents restants/ }).waitFor();
+    await page.screenshot({ path: path.join(SHOTS, '41b-import-un-par-un.png') });
+    await page.locator('.imp-card.saved').getByRole('button', { name: 'Annuler l’import' }).click();
+    await card('permis.jpg').locator('[data-f="number"]').waitFor({ timeout: 30000 });
+    assert.equal(await val('permis.jpg', 'number'), 'PERMIS-123');
+    step('un document enregistré seul, puis son import annulé (retour dans la liste, correction gardée)');
+
+    await page.getByRole('button', { name: /Enregistrer 4 documents/ }).click();
     await page.getByText('4 documents enregistrés.').waitFor({ timeout: 30000 });
+    // Deux espaces concernés : retour à l'accueil, où « Finances et impôts » est apparu.
+    await page.getByRole('link', { name: /Finances et impôts/ }).waitFor();
+    await page.getByRole('link', { name: /Finances et impôts/ }).click();
+    await page.getByRole('heading', { name: 'Finances et impôts' }).waitFor();
+    assert.match(await page.locator('.content').innerText(), /Avis d’impôt/);
+    await page.goto(`${BASE}#/module/identite`);
     await page.getByRole('heading', { name: 'Identité et papiers' }).waitFor();
     const listText = await page.locator('.content').innerText();
-    for (const t of ['Passeport', 'Permis de conduire', 'Avis d’impôt']) assert.ok(listText.includes(t), `manque ${t}`);
+    for (const t of ['Passeport', 'Permis de conduire']) assert.ok(listText.includes(t), `manque ${t}`);
     await page.screenshot({ path: path.join(SHOTS, '42-import-enregistre.png') });
     await page.getByRole('link', { name: /Permis de conduire/ }).click();
     assert.match(await page.locator('.detail').innerText(), /PERMIS-123/);

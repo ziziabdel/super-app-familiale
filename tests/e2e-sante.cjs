@@ -82,13 +82,13 @@ async function shoot(browser, html, size, turn = 0) {
 
     await page.getByRole('link', { name: 'Importer' }).click();
     const t0 = Date.now();
-    await page.getByLabel('Choisir des photos ou des PDF').setInputFiles([
+    await page.getByLabel('Choisir des PDF ou d’autres fichiers').setInputFiles([
       { name: 'IMG_2041.jpg', mimeType: 'image/jpeg', buffer: ordo },
       { name: 'IMG_2042.jpg', mimeType: 'image/jpeg', buffer: analyses },
       { name: 'IMG_2043.jpg', mimeType: 'image/jpeg', buffer: ordo },
       { name: 'IMG_2099.jpg', mimeType: 'image/jpeg', buffer: blank },
     ]);
-    await page.getByRole('button', { name: /Valider et enregistrer 4 documents/ }).waitFor({ timeout: 180000 });
+    await page.getByRole('button', { name: /Enregistrer 4 documents/ }).waitFor({ timeout: 180000 });
     step(`4 photos analysées (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
 
     // Photo sans texte : la raison est donnée, avec de quoi reprendre ; on peut la laisser de côté.
@@ -99,7 +99,7 @@ async function shoot(browser, html, size, turn = 0) {
     assert.ok(await blankCard.getByText('Remplacer le fichier').isVisible());
     await blankCard.getByLabel('Importer').uncheck();
     assert.match(await blankCard.innerText(), /Ne sera pas importé/);
-    await page.getByRole('button', { name: /Valider et enregistrer 3 documents/ }).waitFor();
+    await page.getByRole('button', { name: /Enregistrer 3 documents/ }).waitFor();
     step('photo illisible : raison expliquée, reprise proposée, laissée de côté');
 
     assert.equal(await val('IMG_2041', 'type'), 'ordonnance');
@@ -132,7 +132,7 @@ async function shoot(browser, html, size, turn = 0) {
     step('proposition : ajouter Mohamed au foyer, ignorer le nom de Khadija');
 
     // Lien de parenté obligatoire pour une nouvelle personne.
-    await page.getByRole('button', { name: /Valider et enregistrer 3 documents/ }).click();
+    await page.getByRole('button', { name: /Enregistrer 3 documents/ }).click();
     await page.getByText(/IMG_2041.jpg » : indiquez le nom et le lien de parenté/).waitFor();
     await card('IMG_2041').locator('[data-f="newRelation"]').selectOption('pere');
     assert.equal(await val('IMG_2043', 'newRelation'), 'pere');
@@ -143,7 +143,7 @@ async function shoot(browser, html, size, turn = 0) {
     await card('IMG_2042').locator('[data-f="newRelation"]').selectOption('mere');
     step('lien de parenté demandé ; changement d’avis possible par la liste');
 
-    await page.getByRole('button', { name: /Valider et enregistrer 3 documents/ }).click();
+    await page.getByRole('button', { name: /Enregistrer 3 documents/ }).click();
     await page.getByText('3 documents enregistrés · 1 non importé.').waitFor({ timeout: 30000 });
     await page.getByRole('heading', { name: 'Santé', exact: true }).waitFor({ timeout: 30000 });
     const santeText = await page.locator('.content').innerText();
@@ -155,7 +155,7 @@ async function shoot(browser, html, size, turn = 0) {
     const filtered = await page.locator('.content').innerText();
     assert.ok(filtered.includes('Ordonnance') && !filtered.includes('Résultats d'), 'filtre spécialité');
     await page.screenshot({ path: path.join(SHOTS, '54-sante-filtre-specialite.png') });
-    await page.getByRole('button', { name: /Toutes/ }).click();
+    await page.getByRole('button', { name: /Tous/ }).click();
     step('filtre par spécialité (médecine générale, analyses)');
 
     await page.getByRole('link', { name: /Ordonnance – Dr Claire Martin/ }).first().click();
@@ -176,10 +176,10 @@ async function shoot(browser, html, size, turn = 0) {
     // Nouvelle ordonnance du même patient : reconnu directement, plus de « nouvelle personne ».
     await page.goto(`${BASE}#/import`);
     // Photo ratée remplacée par une bonne : nouvelle analyse, patient reconnu directement.
-    await page.getByLabel('Choisir des photos ou des PDF').setInputFiles([{ name: 'IMG_2050.jpg', mimeType: 'image/jpeg', buffer: blank }]);
+    await page.getByLabel('Choisir des PDF ou d’autres fichiers').setInputFiles([{ name: 'IMG_2050.jpg', mimeType: 'image/jpeg', buffer: blank }]);
     await card('IMG_2050').locator('.imp-reason').waitFor({ timeout: 120000 });
     await card('IMG_2050').locator('[data-imp-replace]').setInputFiles({ name: 'IMG_2051.jpg', mimeType: 'image/jpeg', buffer: ordo });
-    await page.getByRole('button', { name: /Valider et enregistrer 1 document/ }).waitFor({ timeout: 120000 });
+    await page.getByRole('button', { name: /Enregistrer 1 document/ }).waitFor({ timeout: 120000 });
     assert.equal(await card('IMG_2051').locator('[data-f="ownerId"] option:checked').innerText(), 'Zizi Mohamed (Père)');
     step('fichier remplacé et réanalysé ; patient déjà dans le foyer reconnu automatiquement');
     await page.getByRole('button', { name: 'Annuler l’import' }).click();

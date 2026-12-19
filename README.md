@@ -12,6 +12,11 @@ Cahier des charges : https://claude.ai/artifact/8nLBpP7kMxvViYj1exTLhm
 - Import groupé, l'entrée principale (boutons « Importer » et « Scanner » de l'accueil) : plusieurs photos, PDF ou scans d'un coup ; chacun est analysé sur l'appareil (texte des PDF numériques lu directement avec PDF.js, OCR pour les photos et les PDF scannés), pré-rempli, puis tout est validé en un geste. La saisie manuelle reste possible.
 - Espace « Santé » : ordonnances, analyses, imagerie, comptes rendus, certificats, vaccinations, arrêts de travail, mutuelle, factures de soins. Le type choisi range le document dans le bon espace.
 - Spécialité des documents de santé (médecine générale, cardiologie, orthopédie, kiné, dentaire, analyses, imagerie…) : proposée par la reconnaissance, modifiable, affichée sur la carte et filtrable dans l'espace « Santé ». Pas de badge « Sans échéance » sur un document de santé sans date d'expiration.
+- Classement de chaque document, quel qu'il soit : 13 espaces actifs (Identité et papiers, Santé, Finances et impôts, Travail et carrière, Assurances et protection sociale, Logement et propriété, Véhicules, Achats et garanties, Contrats et abonnements, Scolarité et enfants, Voyages, Animaux, Autres documents). La reconnaissance choisit l'espace et le type (bulletin de salaire, avis d'impôt, facture d'énergie, attestation d'assurance, certificat de scolarité, carte grise…), lit l'organisme (CNSS, Lydec, Maroc Telecom, banques, assureurs…), la date du document et l'échéance quand le type en a une. Un document lisible mais non reconnu va dans « Autres documents » (« À classer »). Identité et Santé sont toujours sur l'accueil ; les autres espaces apparaissent dès qu'ils contiennent un document, avec un filtre par type.
+- Personnes, pour tous les documents : titulaire, assuré, salarié, élève, client… ; sexe ; parents (« fils de … et de … ») et conjoint cités. Personne absente du foyer : lien de parenté proposé (parents cités, nom de famille commun et écart d'âge avec vous), à confirmer. Date de naissance des membres (remplie à l'import d'une pièce d'identité, modifiable dans la fiche) pour mieux deviner le lien.
+- Validation document par document dans l'import (« Enregistrer ce document », puis « Annuler l'import » possible sur la carte), ou tout d'un coup. Bouton « Choisir plusieurs photos » (photothèque, sélection multiple).
+- Scanner : bords détectés et page recadrée automatiquement, sans écran d'ajustement (« Ajuster les bords » reste disponible) ; plusieurs images importées d'un coup deviennent chacune une page.
+- Types ajoutés : Visa (dans « Identité et papiers », bande MRZ des vignettes lue) ; « Carte Vitale » remplacée par « Carte CNSS (AMO) ».
 - Import : chaque document a une case « Importer » (décochée, il est laissé de côté). Un import incomplet ou raté dit pourquoi (photo floue ou sombre, type non reconnu, lecture partielle, fichier trop lourd, format non lisible) et propose « Relancer l'analyse », « Reprendre au scanner » ou « Remplacer le fichier ». Bouton « Annuler l'import ». Le lien de parenté choisi pour un nom s'applique aux autres documents du même nom.
 - Téléphone : champs en 16 px pour éviter le zoom automatique de l'iPhone, intitulés des cartes sur deux lignes.
 - Reconnaissance des documents médicaux : type (mots-clés tolérants aux fautes de lecture), patient, médecin ou établissement, date du document. Les photos prises à la main sont recadrées, redressées et nettoyées avant lecture, et relues d'un quart de tour si elles sont de côté.
@@ -20,7 +25,7 @@ Cahier des charges : https://claude.ai/artifact/8nLBpP7kMxvViYj1exTLhm
 - Verrouillage automatique après quelques minutes sans activité.
 - Foyer : membres (adulte, enfant, personne gérée) et groupes de partage (« Moi seul », « Parents », « Tout le foyer », groupes personnalisés).
 - Aperçu « Voir en tant que » : ce que chaque membre verra.
-- Module « Identité et papiers » : carte d'identité, passeport, permis, titre de séjour, livret de famille, actes, carte Vitale… avec photos ou PDF, numéro, dates et notes.
+- Module « Identité et papiers » : carte d'identité, passeport, permis, titre de séjour, livret de famille, actes, carte CNSS (AMO)… avec photos ou PDF, numéro, dates et notes.
 - Scanner intégré : photo avec l'appareil du téléphone, détection des bords (ajustables du doigt), page redressée, ombres retirées, rendus Document, Gris, Noir et blanc ou Original. Plusieurs pages forment un seul PDF. Tout est fait sur l'appareil, rien n'est envoyé.
 - Reconnaissance automatique, sur l'appareil (rien n'est envoyé) : après un scan ou l'import d'une photo, l'app lit le document (OCR Tesseract, fourni dans `vendor/`), reconnaît sa nature (passeport, carte d'identité, titre de séjour, permis, actes…), lit la bande MRZ avec ses chiffres de contrôle, et propose le titulaire, le numéro et les dates. Rien n'est rempli sans validation. Désactivable dans les Réglages.
 - Fichiers : import de photos et de documents (PDF, Word, Excel…) depuis le téléphone, directement depuis la fiche d'un document ; visionneuse plein écran ; bouton « Enregistrer » qui ouvre la feuille de partage du téléphone (enregistrer dans Photos ou Fichiers, envoyer par e-mail…), « Télécharger » sur ordinateur.
@@ -35,7 +40,7 @@ Cahier des charges : https://claude.ai/artifact/8nLBpP7kMxvViYj1exTLhm
 
 - Synchronisation entre plusieurs appareils et partage réel entre membres : les données restent sur un seul appareil pour l'instant.
 - Rappels quand l'app est fermée (il faudra un serveur).
-- Les 17 autres modules du cahier des charges.
+- Les 6 autres modules du cahier des charges (contacts, agenda, urgence et succession, photos, mots de passe, loisirs).
 
 ## Sécurité, en bref
 

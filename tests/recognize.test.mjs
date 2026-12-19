@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkDigit, parseMRZ, analyzeTexts, matchMember } from '../js/recognize.js';
+import { checkDigit, parseMRZ, analyzeTexts, matchMember, inferRelation } from '../js/recognize.js';
 
 const pad = (s, n) => s.padEnd(n, '<');
 const members = [
@@ -96,11 +96,10 @@ test('acte de naissance et livret de famille', () => {
   assert.equal(analyzeTexts(['LIVRET DE FAMILLE'], members).type, 'livret');
 });
 
-test('document d’un autre espace : intitulé proposé', () => {
+test('avis d’impôt : rangé dans « Finances et impôts »', () => {
   const r = analyzeTexts(['DIRECTION GÉNÉRALE DES FINANCES PUBLIQUES\nAVIS D’IMPÔT 2025 SUR LES REVENUS'], members);
-  assert.equal(r.type, 'autre');
-  assert.equal(r.titleHint, 'Avis d’impôt');
-  assert.equal(r.futureModule, 'Finances et impôts');
+  assert.equal(r.type, 'impot');
+  assert.equal(r.module, 'finances');
 });
 
 test('texte sans indice : pas de proposition', () => {
@@ -170,8 +169,8 @@ test('santé : document médical sans type précis', () => {
 
 test('santé : une facture ordinaire n’est pas médicale', () => {
   const r = analyzeTexts(['FACTURE N° 2025-118\nCuisine Plus\nTotal TTC 1 250,00 €'], family);
-  assert.equal(r.module, 'identite');
-  assert.equal(r.titleHint, 'Facture');
+  assert.equal(r.module, 'garanties');
+  assert.equal(r.type, 'facture');
 });
 
 test('identité : mots-clés mal lus quand même reconnus', () => {
@@ -207,4 +206,100 @@ test('santé : spécialité lue dans le texte, ou déduite du type', () => {
   assert.equal(ortho.specialty, 'orthopedie');
   const labo = analyzeTexts(['LABORATOIRE DE BIOLOGIE MEDICALE\nHEMOGRAMME\nPlaquettes 250'], family);
   assert.equal(labo.specialty, 'biologie');
+});
+
+// ---------- Tous les documents : classement, personnes, lien de parenté ----------
+
+const foyer = [
+  { id: 'me', name: 'Abdelaziz Zizi', relation: 'moi', role: 'admin', birthDate: '1978-05-02' },
+  { id: 'sp', name: 'Fatima Zahra Alaoui', relation: 'conjoint', role: 'adulte' },
+];
+
+test('bulletin de salaire : espace Travail, salarié lu, organisme', () => {
+  const r = analyzeTexts(['BULLETIN DE PAIE\nPériode du 01/11/2026 au 30/11/2026\nSalarié : M. ZIZI Abdelaziz\nMatricule 1204\nSalaire de base 30 000,00\nCotisations CNSS AMO\nNet à payer 24 310,00'], foyer);
+  assert.equal(r.module, 'travail');
+  assert.equal(r.type, 'salaire');
+  assert.equal(r.ownerId, 'me');
+});
+
+test('facture Lydec : Logement, intitulé avec l’organisme', () => {
+  const r = analyzeTexts(['LYDEC\nFacture d’électricité\nClient : Mme ALAOUI Fatima Zahra\nConsommation 312 kWh\nIndex compteur'], foyer);
+  assert.equal(r.module, 'logement');
+  assert.equal(r.type, 'energie');
+  assert.equal(r.issuer, 'Lydec');
+  assert.equal(r.titleHint, 'Facture d’énergie – Lydec');
+  assert.equal(r.ownerId, 'sp');
+});
+
+test('attestation d’assurance auto : échéance lue (valable du … au …)', () => {
+  const r = analyzeTexts(['WAFA ASSURANCE\nATTESTATION D’ASSURANCE AUTOMOBILE\nAssuré : ZIZI Abdelaziz\nVéhicule immatriculé 12345-A-6\nValable du 01/01/2026 au 31/12/2026'], foyer);
+  assert.equal(r.module, 'assurances');
+  assert.equal(r.type, 'assurance_auto');
+  assert.equal(r.expiryDate, '2026-12-31');
+  assert.equal(r.issuer, 'Wafa Assurance');
+});
+
+test('certificat de scolarité : enfant absent du foyer, lien proposé par le nom et l’âge', () => {
+  const r = analyzeTexts(['GROUPE SCOLAIRE LES IRIS\nCERTIFICAT DE SCOLARITÉ\nJe soussigné certifie que l’élève : ZIZI Yasmine\nNée le 14/09/2012\nest inscrite en classe de 3e pour l’année scolaire 2026-2027'], foyer);
+  assert.equal(r.module, 'scolarite');
+  assert.equal(r.ownerId, null);
+  assert.equal(r.holderName, 'Zizi Yasmine');
+  assert.equal(r.sex, 'F');
+  assert.equal(r.relationHint.relation, 'fille');
+});
+
+test('acte de naissance : parents lus, lien déduit du père', () => {
+  const r = analyzeTexts(['ROYAUME DU MAROC\nEXTRAIT D’ACTE DE NAISSANCE\nNom : ZIZI\nPrénom : Adam\nNé le 03/02/2015 à Casablanca\nFils de ZIZI ABDELAZIZ et de ALAOUI FATIMA ZAHRA'], foyer);
+  assert.equal(r.module, 'identite');
+  assert.equal(r.type, 'naissance');
+  assert.deepEqual(r.people.map((p) => p.role), ['pere', 'mere']);
+  assert.equal(r.relationHint.relation, 'fils');
+});
+
+test('lien de parenté : même nom, né bien avant → parent', () => {
+  const hint = inferRelation({ holderName: 'Mohamed Zizi', sex: 'M', birthDate: '1950-01-01', people: [] }, foyer);
+  assert.equal(hint.relation, 'pere');
+});
+
+test('lien de parenté : pas de nom commun ni d’indice → aucune proposition', () => {
+  assert.equal(inferRelation({ holderName: 'Karim Benali', birthDate: '1980-01-01', people: [] }, foyer), null);
+});
+
+test('texte non reconnu mais lisible : rangé dans « Autres documents »', () => {
+  const r = analyzeTexts(['Compte rendu de la réunion des parents du 12 novembre, salle polyvalente, ordre du jour'], foyer);
+  assert.equal(r.module, 'divers');
+  assert.equal(r.confidence, 'faible');
+});
+
+test('attestation de travail qui cite une CIN : pas prise pour une carte d’identité', () => {
+  const r = analyzeTexts(['MADEC HPC SA\nATTESTATION DE TRAVAIL\nNous attestons que M. ZIZI Abdelaziz, titulaire de la carte nationale d’identité n° BE123456, est employé en qualité de Directeur depuis le 01/08/2024.\nPour servir et valoir ce que de droit.'], foyer);
+  assert.equal(r.module, 'travail');
+  assert.equal(r.type, 'attestation_travail');
+});
+
+test('carte CNSS : rangée dans Identité et papiers (et non comme simple attestation)', () => {
+  const r = analyzeTexts(['ROYAUME DU MAROC\nCAISSE NATIONALE DE SÉCURITÉ SOCIALE\nCARTE D’IMMATRICULATION CNSS\nAMO\nNom : ZIZI Abdelaziz\nN° d’immatriculation 123456789'], foyer);
+  assert.equal(r.type, 'vitale');
+  assert.equal(r.module, 'identite');
+  assert.equal(r.ownerId, 'me');
+});
+
+test('visa : type de document des papiers d’identité, lu sur la bande MRV-A', () => {
+  const l1 = 'VCFRAZIZI<<ABDELAZIZ'.padEnd(44, '<');
+  const num = 'FRA123456';
+  const birth = '780502';
+  const exp = '270315';
+  const l2 = `${num}${checkDigit(num)}MAR${birth}${checkDigit(birth)}M${exp}${checkDigit(exp)}`.padEnd(44, '<');
+  const r = analyzeTexts([`VISA\nTYPE C\n${l1}\n${l2}`], foyer);
+  assert.equal(r.type, 'visa');
+  assert.equal(r.module, 'identite');
+  assert.equal(r.expiryDate, '2027-03-15');
+  assert.equal(r.ownerId, 'me');
+});
+
+test('visa sans bande lisible : reconnu par les mots-clés', () => {
+  const r = analyzeTexts(['RÉPUBLIQUE FRANÇAISE\nVISA SCHENGEN\nType de visa : C\nValable du 01/03/2027 au 15/03/2027\nNom : ZIZI Abdelaziz'], foyer);
+  assert.equal(r.type, 'visa');
+  assert.equal(r.module, 'identite');
+  assert.equal(r.expiryDate, '2027-03-15');
 });

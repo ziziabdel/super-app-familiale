@@ -62,13 +62,15 @@ async function makePhoto(browser, file, { tilt, title }) {
     // Page 1 : photo de biais, bords détectés automatiquement
     let t0 = Date.now();
     await page.locator('.scanner input[capture]').setInputFiles(photo1);
-    await page.getByText('Bords détectés automatiquement').waitFor({ timeout: 15000 });
-    await shot('11-scanner-bords');
-    step(`bords détectés automatiquement (${Date.now() - t0} ms)`);
-    t0 = Date.now();
-    await page.getByRole('button', { name: 'Suivant' }).click();
+    // Détection automatique : la page est redressée sans passer par l'ajustement des coins.
     await page.locator('.scan-page').waitFor({ timeout: 30000 });
     const ms = Date.now() - t0;
+    step(`bords détectés et page recadrée automatiquement (${ms} ms)`);
+    await page.getByRole('button', { name: 'Ajuster les bords' }).click();
+    await page.getByText('Bords détectés automatiquement').waitFor({ timeout: 15000 });
+    await shot('11-scanner-bords');
+    await page.getByRole('button', { name: 'Suivant' }).click();
+    await page.locator('.scan-page').waitFor({ timeout: 30000 });
     await shot('12-scanner-rendu-document');
     const size = await page.locator('.scan-page').evaluate((c) => [c.width, c.height]);
     assert.ok(size[1] > size[0], 'la page redressée devrait être en portrait');
@@ -92,6 +94,8 @@ async function makePhoto(browser, file, { tilt, title }) {
 
     // Page 2 : import d'une image, ajustement manuel « Toute l'image » puis détection auto
     await page.locator('.scanner input:not([capture])').setInputFiles(photo2);
+    await page.locator('.scan-page, .scan-quad').first().waitFor({ timeout: 30000 });
+    if (await page.locator('.scan-page').isVisible()) await page.getByRole('button', { name: 'Ajuster les bords' }).click();
     await page.getByRole('button', { name: "Toute l'image" }).click();
     await page.getByRole('button', { name: 'Détection auto' }).click();
     await page.getByRole('button', { name: 'Suivant' }).click();
@@ -127,13 +131,20 @@ async function makePhoto(browser, file, { tilt, title }) {
     await page.goto(`${BASE}#/doc/new?module=identite`);
     await page.getByRole('button', { name: 'Scanner le document' }).click();
     await page.locator('.scanner input[capture]').setInputFiles(photo1);
-    await page.getByRole('button', { name: 'Suivant' }).click();
     await page.locator('.scan-page').waitFor({ timeout: 30000 });
     await page.getByRole('button', { name: 'Valider la page' }).click();
     await page.getByRole('button', { name: 'Terminer (1 page)' }).click();
     await page.getByRole('button', { name: 'Enregistrer' }).click();
     await page.locator('.file-slot img').waitFor({ timeout: 15000 });
-    step('scan d’une page enregistré en image JPEG');
+    step('scan d’une page, recadré automatiquement, enregistré en image JPEG');
+
+    // Plusieurs images d'un coup depuis la photothèque : une page chacune, recadrées toutes seules
+    await page.goto(`${BASE}#/doc/new?module=identite`);
+    await page.getByRole('button', { name: 'Scanner le document' }).click();
+    await page.locator('.scanner input:not([capture])').setInputFiles([photo1, photo2]);
+    await page.getByRole('button', { name: 'Terminer (2 pages)' }).click({ timeout: 60000 });
+    await page.locator('.scan-item', { hasText: '2 pages' }).waitFor();
+    step('2 images importées d’un coup : 2 pages recadrées, un seul PDF');
 
     assert.deepEqual(errors, [], `erreurs dans la console : ${errors.join(' | ')}`);
     step('aucune erreur JavaScript');

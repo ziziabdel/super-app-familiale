@@ -90,7 +90,8 @@ async function photo(browser, file, html, size = { width: 900, height: 1200 }) {
     await page.getByRole('link', { name: 'Ou saisir un document à la main' }).click();
     await page.getByRole('button', { name: 'Scanner le document' }).click();
     await page.locator('.scanner input[capture]').setInputFiles(passport);
-    await page.getByRole('button', { name: 'Suivant' }).click();
+    await page.locator('.scan-page, .scan-quad').first().waitFor({ timeout: 30000 });
+    if (await page.locator('.scan-quad').isVisible()) await page.getByRole('button', { name: 'Suivant' }).click();
     await page.getByRole('button', { name: 'Valider la page' }).click({ timeout: 30000 });
     await page.getByRole('button', { name: 'Terminer (1 page)' }).click();
     await page.getByText('Lecture du document…').waitFor();

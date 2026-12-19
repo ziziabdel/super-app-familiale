@@ -165,13 +165,13 @@ export function openScanner({ onDone, toast }) {
       ${st.pages.length ? `<div class="scan-thumbs">${thumbs}</div>` : `<ul class="scan-tips">
         <li>Posez le document à plat, sur une surface sombre et unie.</li>
         <li>Placez-vous bien au-dessus, dans un endroit bien éclairé.</li>
-        <li>L'app détecte les bords, redresse la page et retire les ombres.</li>
+        <li>L'app détecte les bords toute seule, redresse la page et retire les ombres. Vous pouvez toujours réajuster.</li>
       </ul>`}
       <div class="scan-actions">
         <label class="btn primary big">${ICON_CAMERA}<span>${st.pages.length ? 'Ajouter une page' : 'Prendre une photo'}</span>
           <input type="file" accept="image/*" capture="environment" data-s="file" class="visually-hidden-input"></label>
-        <label class="btn big ghost">Importer une image
-          <input type="file" accept="image/*" data-s="file" class="visually-hidden-input"></label>
+        <label class="btn big ghost">Importer des images
+          <input type="file" accept="image/*" multiple data-s="file" class="visually-hidden-input"></label>
       </div>`,
       st.pages.length
         ? `<button class="btn primary big" data-s="finish">Terminer (${st.pages.length} page${st.pages.length > 1 ? 's' : ''})</button>`
@@ -259,6 +259,7 @@ export function openScanner({ onDone, toast }) {
          .join('')}</div>`,
       `<button class="btn ghost" data-s="rotate" data-r="-90" aria-label="Tourner à gauche">↺</button>
        <button class="btn ghost" data-s="rotate" data-r="90" aria-label="Tourner à droite">↻</button>
+       <button class="btn ghost" data-s="adjust">Ajuster les bords</button>
        <button class="btn primary" data-s="keep">Valider la page</button>`,
       { back: true },
     );
@@ -280,31 +281,69 @@ export function openScanner({ onDone, toast }) {
     } catch {
       toast('Ces coins ne forment pas un document valide. Réajustez-les.', 'error');
       setBusy(false);
+      if (!root.querySelector('.scan-quad')) adjust(); // détection automatique ratée : à la main
     }
   }
 
+  async function prepare(file) {
+    const { img, canvas } = await loadImage(file);
+    const found = detectCorners(img);
+    const c = {
+      img,
+      preview: previewOf(canvas),
+      autoCorners: found ? found.map((p) => ({ x: p.x / img.width, y: p.y / img.height })) : null,
+      autoFound: !!found,
+      corners: found ? found.map((p) => ({ x: p.x / img.width, y: p.y / img.height })) : DEFAULT_CORNERS.map((p) => ({ ...p })),
+      mode: 'document',
+      rotation: 0,
+      step: 'adjust',
+    };
+    c.preview.className = 'scan-photo';
+    return c;
+  }
+
+  // Détection automatique : bords trouvés → page redressée tout de suite (écran « Rendu »),
+  // sans passer par l'ajustement des coins. Sinon, ajustement à la main.
   async function onFile(file) {
     if (!file) return;
     setBusy(true);
     try {
-      const { img, canvas } = await loadImage(file);
-      const found = detectCorners(img);
-      st.current = {
-        img,
-        preview: previewOf(canvas),
-        autoCorners: found ? found.map((p) => ({ x: p.x / img.width, y: p.y / img.height })) : null,
-        autoFound: !!found,
-        corners: found ? found.map((p) => ({ x: p.x / img.width, y: p.y / img.height })) : DEFAULT_CORNERS.map((p) => ({ ...p })),
-        mode: 'document',
-        rotation: 0,
-        step: 'adjust',
-      };
-      st.current.preview.className = 'scan-photo';
+      st.current = await prepare(file);
+      if (st.current.autoFound) return processWarp();
       adjust();
     } catch {
       toast("Impossible de lire cette image.", 'error');
       setBusy(false);
     }
+  }
+
+  // Plusieurs images d'un coup : chacune est recadrée automatiquement et ajoutée comme page.
+  async function onFiles(files) {
+    const list = files.filter(Boolean);
+    if (list.length <= 1) return onFile(list[0]);
+    setBusy(true);
+    let manual = 0;
+    for (const file of list) {
+      try {
+        const c = await prepare(file);
+        if (!c.autoFound) manual++;
+        const corners = c.corners.map((p) => ({ x: p.x * c.img.width, y: p.y * c.img.height }));
+        let warped;
+        try {
+          warped = await run('warp', { img: c.img, corners });
+        } catch {
+          warped = await run('warp', { img: c.img, corners: [{ x: 0, y: 0 }, { x: c.img.width, y: 0 }, { x: c.img.width, y: c.img.height }, { x: 0, y: c.img.height }] });
+        }
+        const canvas = imageToCanvas(await run('enhance', { img: warped, mode: 'document' }), 0);
+        const blob = await toBlob(canvas, 'image/jpeg', JPEG_QUALITY);
+        st.pages.push({ blob, url: URL.createObjectURL(blob), width: canvas.width, height: canvas.height });
+      } catch {
+        toast(`Image illisible ignorée : ${file.name}`, 'error');
+      }
+    }
+    st.current = null;
+    home();
+    if (manual) toast(`${manual} image${manual > 1 ? 's' : ''} sans bords détectés : gardée${manual > 1 ? 's' : ''} entière${manual > 1 ? 's' : ''}.`);
   }
 
   async function keepPage() {
@@ -336,7 +375,10 @@ export function openScanner({ onDone, toast }) {
   }
 
   root.addEventListener('change', (e) => {
-    if (e.target.dataset.s === 'file') onFile(e.target.files[0]);
+    if (e.target.dataset.s === 'file') {
+      onFiles([...e.target.files]);
+      e.target.value = '';
+    }
   });
 
   root.addEventListener('click', async (e) => {
@@ -373,6 +415,10 @@ export function openScanner({ onDone, toast }) {
         break;
       case 'next':
         processWarp();
+        break;
+      case 'adjust':
+        c.step = 'adjust';
+        adjust();
         break;
       case 'mode':
         if (el.dataset.m === c.mode) break;

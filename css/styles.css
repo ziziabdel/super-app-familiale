@@ -602,3 +602,20 @@ textarea { font-size: max(16px, 1rem) !important; }
 .chip span { font-size: 0.75rem; color: var(--muted); font-weight: 650; }
 .chip.on { background: var(--primary); border-color: var(--primary); color: var(--on-primary, #fff); }
 .chip.on span { color: inherit; opacity: 0.8; }
+
+/* Classement automatique, validation document par document */
+.imp-class { display: flex; align-items: center; gap: 0.45rem; margin: 0.7rem 0 0; font-size: 0.88rem; color: var(--muted); }
+.imp-class svg { width: 18px; height: 18px; color: var(--gold); flex-shrink: 0; }
+.imp-class strong { color: var(--text); }
+.imp-card-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; margin-top: 0.75rem; }
+.imp-card.saved { border-color: color-mix(in srgb, var(--good) 45%, var(--border)); }
+.imp-card.saved .imp-head { align-items: center; }
+.imp-card.saved .badge svg { width: 14px; height: 14px; vertical-align: -2px; }
+.rel-hint { margin: 0.4rem 0 0; }
+.spaces-hint { margin-top: 0.75rem; }
+@media (max-width: 560px) {
+  .imp-card-actions .btn { flex: 1 1 auto; justify-content: center; }
+  .imp-card.saved .imp-head { flex-wrap: wrap; }
+  .imp-card.saved .imp-head .btn { width: 100%; justify-content: center; }
+}
+.drop .drop-actions + .hint { margin-top: 0.75rem; }

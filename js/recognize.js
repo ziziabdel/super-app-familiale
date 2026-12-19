@@ -7,6 +7,8 @@
 // 2. Sinon, mots-clés imprimés sur le document (« PERMIS DE CONDUIRE »…) et dates
 //    repérées près de leurs libellés. Résultat « probable ».
 
+import { typeShort, typeExpires, moduleOfType } from './modules.js';
+
 const norm = (s) =>
   String(s ?? '')
     .normalize('NFD')
@@ -95,6 +97,8 @@ export function mrzLines(text) {
     .filter((l) => l.length >= 28 && (l.includes('<<') || /^[A-Z0-9<]{30,44}$/.test(l)));
 }
 
+const mrzSex = (c) => (c === 'M' ? 'M' : c === 'F' ? 'F' : '');
+
 const fit = (l, n) => (l.length >= n ? l.slice(0, n) : l.padEnd(n, '<'));
 
 function typeFromCode(code, state) {
@@ -121,6 +125,7 @@ function parseTD3(l1, l2) {
     nationality: alphas(l2.slice(10, 13)),
     birthDate: mrzDate(birth, 'birth'),
     expiryDate: mrzDate(expiry, 'expiry'),
+    sex: mrzSex(l2[20]),
     checks,
   };
 }
@@ -145,6 +150,7 @@ function parseTD1(l1, l2, l3) {
     nationality: alphas(l2.slice(15, 18)),
     birthDate: mrzDate(birth, 'birth'),
     expiryDate: mrzDate(expiry, 'expiry'),
+    sex: mrzSex(l2[7]),
     checks,
   };
 }
@@ -159,7 +165,7 @@ function parseFrenchOldId(l1, l2) {
   const checks = [checkDigit(num) === digits(l2[12]), checkDigit(birth) === digits(l2[33])];
   const surname = title(alphas(l1.slice(5, 30)).replace(/<+/g, ' ').trim());
   const givenNames = title(alphas(l2.slice(13, 27)).replace(/<+/g, ' ').trim());
-  return { format: 'TD2-FR', type: 'cni', state: 'FRA', surname, givenNames, number: num, nationality: 'FRA', birthDate: mrzDate(birth, 'birth'), expiryDate: '', checks };
+  return { format: 'TD2-FR', type: 'cni', state: 'FRA', surname, givenNames, number: num, nationality: 'FRA', birthDate: mrzDate(birth, 'birth'), expiryDate: '', sex: mrzSex(l2[34]), checks };
 }
 
 function parseTD2(l1, l2) {
@@ -180,6 +186,7 @@ function parseTD2(l1, l2) {
     nationality: alphas(l2.slice(10, 13)),
     birthDate: mrzDate(birth, 'birth'),
     expiryDate: mrzDate(expiry, 'expiry'),
+    sex: mrzSex(l2[20]),
     checks,
   };
 }
@@ -192,6 +199,9 @@ export function parseMRZ(text) {
     const b = lines[i + 1];
     const c = lines[i + 2];
     if (/^P[A-Z0-9<]/.test(a) && b && a.length >= 40 && b.length >= 40) results.push(parseTD3(a, b));
+    // Visa (vignette MRV-A sur 44 caractères, MRV-B sur 36) : mêmes champs que le passeport.
+    else if (/^V[A-Z0-9<]/.test(a) && b && a.length >= 40 && b.length >= 40) results.push({ ...parseTD3(a, b), type: 'visa', format: 'MRV-A' });
+    else if (/^V[A-Z0-9<]/.test(a) && b && a.length >= 33 && a.length <= 38) results.push({ ...parseTD2(a, b), type: 'visa', format: 'MRV-B' });
     else if (/^IDFRA/.test(alphas(a.slice(0, 5))) && b && /^\d{4}/.test(digits(b.slice(0, 4))) && a.length >= 33 && a.length <= 38)
       results.push(parseFrenchOldId(a, b));
     else if (/^[IAC]/.test(a) && b && c && a.length <= 32 && b.length <= 32 && c.length <= 32) results.push(parseTD1(a, b, c));
@@ -208,6 +218,7 @@ export function parseMRZ(text) {
 // ---------- Mots-clés et dates ----------
 
 const TYPE_KEYWORDS = [
+  ['visa', /\bVISA\b(?! ?(?:ELECTRON|CARD|CLASSIC|PREMIER))|SCHENGEN/],
   ['passeport', /PASSEPORT|PASSPORT/],
   ['sejour', /TITRE DE SEJOUR|RESIDENCE PERMIT|CARTE DE RESIDENT|CARTE DE SEJOUR/],
   ['cni', /CARTE NATIONALE D.?IDENTITE|IDENTITY CARD|CARTE D.?IDENTITE/],
@@ -215,12 +226,13 @@ const TYPE_KEYWORDS = [
   ['livret', /LIVRET DE FAMILLE/],
   ['mariage', /ACTE DE MARIAGE/],
   ['naissance', /ACTE DE NAISSANCE|EXTRAIT D.?ACTE DE NAISSANCE/],
-  ['vitale', /CARTE VITALE/],
+  ['vitale', /CARTE (?:D.?IMMATRICULATION |D.?AFFILIATION )?(?:A LA )?CNSS|CARTE AMO|CARTE D.?ASSURE AMO|CARTE VITALE/],
   ['electorale', /CARTE ELECTORALE|LISTE ELECTORALE/],
 ];
 
 // Les mêmes, en expressions tolérantes aux fautes de lecture.
 const TYPE_PHRASES = [
+  ['visa', ['VISA SCHENGEN', 'TYPE DE VISA']],
   ['passeport', ['PASSEPORT', 'PASSPORT']],
   ['sejour', ['TITRE DE SEJOUR', 'CARTE DE RESIDENT', 'CARTE DE SEJOUR', 'RESIDENCE PERMIT']],
   ['cni', ['CARTE NATIONALE D IDENTITE', 'CARTE D IDENTITE', 'IDENTITY CARD']],
@@ -228,20 +240,8 @@ const TYPE_PHRASES = [
   ['livret', ['LIVRET DE FAMILLE']],
   ['mariage', ['ACTE DE MARIAGE']],
   ['naissance', ['ACTE DE NAISSANCE']],
-  ['vitale', ['CARTE VITALE']],
+  ['vitale', ['CARTE CNSS', 'CARTE AMO', 'CARTE D IMMATRICULATION CNSS', 'CARTE VITALE']],
   ['electorale', ['CARTE ELECTORALE']],
-];
-
-// Documents prévus dans d'autres espaces (pas encore disponibles) : on donne un intitulé.
-const OTHER_KEYWORDS = [
-  ['Avis d’impôt', 'Finances et impôts', /AVIS D.?IMPOT|IMPOT SUR LE REVENU|AVIS DE TAXE/],
-  ['Bulletin de salaire', 'Travail et carrière', /BULLETIN DE (PAIE|SALAIRE)/],
-  ['Facture', 'Achats et garanties', /\bFACTURE\b/],
-  ['Contrat', 'Contrats et abonnements', /\bCONTRAT\b/],
-  ['Attestation d’assurance', 'Assurances et protection sociale', /ATTESTATION D.?ASSURANCE|ASSURANCE HABITATION|RESPONSABILITE CIVILE/],
-  ['Carte grise', 'Véhicules', /CERTIFICAT D.?IMMATRICULATION|CARTE GRISE/],
-  ['Quittance de loyer', 'Logement et propriété', /QUITTANCE DE LOYER|\bBAIL\b/],
-  ['Attestation de droits', 'Assurances et protection sociale', /ASSURANCE MALADIE|ATTESTATION DE DROITS/],
 ];
 
 const DATE_RE = /(\d{1,2})\s?[./ -]\s?(\d{1,2})\s?[./ -]\s?((?:19|20)\d{2})/;
@@ -423,7 +423,7 @@ export function specialtyFromText(T, type) {
 
 // ---------- Personnes, médecin, établissement ----------
 
-const NAME_STOP = new Set(['MEDECINE', 'GENERALE', 'RADIOLOGUE', 'CARDIOLOGUE', 'PEDIATRE', 'GENERALISTE', 'SPECIALISTE', 'NE', 'NEE', 'LE', 'LA', 'AGE', 'AGEE', 'DATE', 'DOSSIER', 'IPP', 'SEXE', 'ANS', 'TEL', 'ADRESSE', 'DOCTEUR', 'DR', 'MONSIEUR', 'MADAME', 'MME', 'MR', 'M', 'MLLE', 'EST', 'A', 'AU', 'POUR', 'PATIENT', 'PATIENTE', 'NOM', 'PRENOM', 'PRENOMS', 'NUMERO', 'N', 'SECU', 'SS', 'INS', 'MEDECIN', 'SERVICE', 'ET', 'QUI', 'VU', 'EN', 'CONSULTATION', 'MERCI', 'CHER', 'CHERE', 'CONFRERE']);
+const NAME_STOP = new Set(['MEDECINE', 'GENERALE', 'RADIOLOGUE', 'CARDIOLOGUE', 'PEDIATRE', 'GENERALISTE', 'SPECIALISTE', 'NE', 'NEE', 'LE', 'LA', 'AGE', 'AGEE', 'DATE', 'DOSSIER', 'IPP', 'SEXE', 'ANS', 'TEL', 'ADRESSE', 'DOCTEUR', 'DR', 'MONSIEUR', 'MADAME', 'MME', 'MR', 'M', 'MLLE', 'EST', 'A', 'AU', 'POUR', 'PATIENT', 'PATIENTE', 'NOM', 'PRENOM', 'PRENOMS', 'NUMERO', 'N', 'SECU', 'SS', 'INS', 'MEDECIN', 'SERVICE', 'ET', 'QUI', 'VU', 'EN', 'CONSULTATION', 'MERCI', 'CHER', 'CHERE', 'CONFRERE', 'TITULAIRE', 'ASSURE', 'ASSUREE', 'SOUSCRIPTEUR', 'ADHERENT', 'BENEFICIAIRE', 'SALARIE', 'EMPLOYE', 'CONTRIBUABLE', 'ELEVE', 'ETUDIANT', 'LOCATAIRE', 'PROPRIETAIRE', 'CLIENT', 'PASSAGER', 'FILS', 'FILLE', 'EPOUX', 'EPOUSE', 'PERE', 'MERE', 'RUE', 'AVENUE', 'BD', 'BOULEVARD', 'QUARTIER', 'APPT', 'IMMEUBLE', 'RESIDENCE', 'CIN', 'CNI', 'MATRICULE', 'CLASSE', 'NIVEAU', 'VILLE', 'CODE', 'CP', 'BP', 'ID']);
 const PARTICLES = new Set(['DE', 'DU', 'DES', 'D', 'EL', 'AL', 'BEN', 'BENT', 'VAN', 'VON', 'LE']);
 
 const titleCase = (s) =>
@@ -453,6 +453,9 @@ function cleanName(raw) {
 
 const NAME_CHARS = "[A-Z][A-Z'\\- ]{1,45}";
 const CIVILITY = '(?:MONSIEUR|MADAME|MADEMOISELLE|MLLE|MME|MR|M)\\.?';
+// Libellés qui précèdent le nom de la personne concernée, selon le document.
+const ROLE_LABELS =
+  'TITULAIRE(?: DU (?:COMPTE|CONTRAT))?|ASSUREE?|ASSURE\\(E\\)|SOUSCRIPTEUR|ADHERENTE?|BENEFICIAIRE|SALARIEE?|EMPLOYEE?|CONTRIBUABLE|ELEVE|ETUDIANTE?|LOCATAIRE|PROPRIETAIRE|CLIENTE?|PASSAGER|PASSENGER|NOM DU (?:CLIENT|SALARIE|TITULAIRE|BENEFICIAIRE|PASSAGER|SOUSCRIPTEUR)|NOM DE L.?(?:ELEVE|ASSURE|ADHERENT|ETUDIANT)|DESTINATAIRE|DELIVRE A|DECERNE A';
 
 // Caractères que l'OCR confond avec des lettres à l'intérieur des mots : ZIZ| → ZIZI, C0LIN → COLIN.
 export function fixLetters(T) {
@@ -477,6 +480,8 @@ export function personFromText(T) {
   };
   // 1. « Patient : Mme DUPONT Marie »
   let name = tryRe(new RegExp(`\\bPATIENT(?:E)?\\s*(?:NOM)?\\s*(?:[:\\-]\\s*(?:${CIVILITY}\\s+)?|${CIVILITY}\\s+)(${NAME_CHARS})`));
+  // 1 bis. « Titulaire : », « Assuré : », « Salarié : », « Élève : »… (tous les documents)
+  if (!name) name = tryRe(new RegExp(`\\b(?:${ROLE_LABELS})\\s*(?:NOM)?\\s*(?:[:\\-]\\s*(?:${CIVILITY}\\s+)?|${CIVILITY}\\s+)(${NAME_CHARS})`));
   // 2. « Nom : DUPONT » + « Prénom : Marie »
   if (!name) {
     const nom = tryRe(new RegExp(`\\bNOM(?:\\s+(?:DE NAISSANCE|D.?USAGE|DE FAMILLE|PATIENT))?\\s*(?:\\/\\s*SURNAME)?\\s*[:\\-]\\s*(${NAME_CHARS})`));
@@ -595,18 +600,223 @@ export function matchMember(members, { givenNames = '', surname = '', text = '' 
     const best = full.filter((x) => x.hits === top);
     return best.length === 1 ? best[0].m.id : null;
   }
+  // Nom lu sur le document : tous ses mots doivent figurer dans le nom du membre (« Zizi Adam »
+  // ne désigne pas « Abdelaziz Zizi » à cause du seul nom de famille commun).
+  if (wanted.size) {
+    const cover = scored.filter((x) => [...wanted].every((t) => x.m && tokens(x.m.name).includes(t)));
+    return cover.length === 1 ? cover[0].m.id : null;
+  }
   const dist = scored.filter((x) => x.distinctive);
   return dist.length === 1 ? dist[0].m.id : null;
+}
+
+// ---------- Sexe, autres personnes, organisme ----------
+
+// Sexe de la personne concernée : « Sexe : F », « née le », « fille de », civilité.
+export function sexFromText(T) {
+  const m = /\bSEXE\s*(?:\/\s*SEX)?\s*[:.]?\s*(MASCULIN|FEMININ|M|F|H)\b/.exec(T);
+  if (m) return m[1][0] === 'F' ? 'F' : 'M';
+  if (/\bFILLE\s+DE\b|\bNEE\s+LE\b|\bNE\(E\)\s+LE\b(?=.*\bMME\b)/.test(T)) return 'F';
+  if (/\bFILS\s+DE\b|\bNE\s+LE\b/.test(T)) return 'M';
+  for (const line of T.split('\n')) {
+    if (/MADAME\s*,?\s*MONSIEUR|MONSIEUR\s*,?\s*MADAME|\bCHERE?\b/.test(line)) continue;
+    const c = /(?:^|[^A-Z])(MONSIEUR|MADAME|MADEMOISELLE|MLLE|MME|MR)\.?\s+(?!DR\b|DOCTEUR\b|LE DR)/.exec(line);
+    if (c) return /^M(ONSIEUR|R)$/.test(c[1]) ? 'M' : 'F';
+  }
+  return '';
+}
+
+// Autres personnes citées avec leur rôle : parents (« fils de X et de Y », « Père : »),
+// conjoint (« Époux : »). Sert à deviner le lien de parenté.
+export function peopleFromText(T) {
+  const out = [];
+  const add = (raw, role) => {
+    const n = cleanName(raw.trim());
+    if (n && !out.some((p) => p.name === titleCase(n))) out.push({ name: titleCase(n), role });
+  };
+  const lines = fixLetters(T).split('\n');
+  for (const line of lines) {
+    const m = /\b(?:FILS|FILLE|NEE?|ENFANT)\s+DE\s+(?:FEU\s+)?([A-Z][A-Z' -]{2,45}?)\s+ET\s+DE\s+(?:FEUE?\s+)?([A-Z][A-Z' -]{2,45})/.exec(line);
+    if (m) {
+      add(m[1], 'pere');
+      add(m[2], 'mere');
+    }
+  }
+  const labelled = [
+    [/\bPERE\s*[:\-]\s*(?:M\.?\s+|MONSIEUR\s+)?([A-Z][A-Z' -]{2,45})/, 'pere'],
+    [/\bMERE\s*[:\-]\s*(?:MME\.?\s+|MADAME\s+)?([A-Z][A-Z' -]{2,45})/, 'mere'],
+    [/\b(?:EPOUX|EPOUSE|CONJOINTE?|CONJOINT\(E\)|MARI)\s*[:\-]\s*(?:M\.?\s+|MME\.?\s+)?([A-Z][A-Z' -]{2,45})/, 'conjoint'],
+  ];
+  for (const line of lines) for (const [re, role] of labelled) {
+    const m = re.exec(line);
+    if (m) add(m[1], role);
+  }
+  return out;
+}
+
+// Organismes connus (Maroc et France), pour classer et intituler les documents.
+const ORGS = [
+  ['DGI', /DIRECTION GENERALE DES IMPOTS|\bDGI\b/], ['Impôts (DGFiP)', /\bDGFIP\b|IMPOTS\.GOUV/], ['CNSS', /\bCNSS\b|CAISSE NATIONALE DE SECURITE SOCIALE/], ['CNOPS', /\bCNOPS\b/], ['CAF', /\bCAF\b|ALLOCATIONS FAMILIALES/], ['CIMR', /\bCIMR\b/], ['CMR', /\bCMR\b|CAISSE MAROCAINE DES RETRAITES/], ['Assurance Maladie', /\bCPAM\b|AMELI/], ['URSSAF', /\bURSSAF\b/], ['France Travail', /POLE EMPLOI|FRANCE TRAVAIL/],
+  ['Lydec', /\bLYDEC\b/], ['Redal', /\bREDAL\b/], ['Amendis', /\bAMENDIS\b/], ['ONEE', /\bONEE?\b/], ['Radeema', /\bRADEEMA\b/], ['EDF', /\bEDF\b/], ['Engie', /\bENGIE\b/], ['Veolia', /\bVEOLIA\b/],
+  ['Maroc Telecom', /MAROC TELECOM|\bIAM\b/], ['Orange', /\bORANGE\b/], ['inwi', /\bINWI\b/], ['SFR', /\bSFR\b/], ['Bouygues Telecom', /BOUYGUES TELECOM/], ['Free', /\bFREE (?:MOBILE|TELECOM)\b/],
+  ['Attijariwafa bank', /ATTIJARI/], ['Bank of Africa', /BANK OF AFRICA|\bBMCE\b/], ['Banque Populaire', /BANQUE POPULAIRE|\bBCP\b/], ['CIH Bank', /\bCIH\b/], ['Crédit du Maroc', /CREDIT DU MAROC/], ['Société Générale', /SOCIETE GENERALE/], ['BNP Paribas', /BNP PARIBAS/], ['Crédit Agricole', /CREDIT AGRICOLE/], ['CIC', /\bCIC\b/], ['LCL', /\bLCL\b/], ['La Banque Postale', /BANQUE POSTALE/], ['Al Barid Bank', /AL BARID BANK/],
+  ['Wafa Assurance', /WAFA ASSURANCE/], ['AXA', /\bAXA\b/], ['RMA', /\bRMA\b/], ['Sanlam', /SANLAM|SAHAM/], ['AtlantaSanad', /ATLANTA|SANAD/], ['Allianz', /ALLIANZ/], ['MAIF', /\bMAIF\b/], ['MACIF', /\bMACIF\b/], ['MAAF', /\bMAAF\b/], ['Groupama', /GROUPAMA/], ['GMF', /\bGMF\b/],
+  ['Royal Air Maroc', /ROYAL AIR MAROC/], ['ONCF', /\bONCF\b/], ['Air France', /AIR FRANCE/], ['SNCF', /\bSNCF\b/], ['Booking.com', /BOOKING\.COM/], ['Airbnb', /AIRBNB/],
+  ['ANTAI', /\bANTAI\b/], ['NARSA', /\bNARSA\b/],
+];
+
+export function orgFromText(T) {
+  return ORGS.find(([, re]) => re.test(T))?.[0] ?? '';
+}
+
+// ---------- Documents des autres espaces ----------
+
+// [type, mots forts (3 points), mots d'appoint (1 point)] — du plus précis au plus général ;
+// à score égal, le premier l'emporte.
+const OTHER_RULES = [
+  ['impot', ['AVIS D IMPOSITION', 'AVIS D IMPOT', 'IMPOT SUR LE REVENU', 'DECLARATION DE REVENUS', 'DIRECTION GENERALE DES IMPOTS', 'DGFIP'], ['REVENU FISCAL', 'QUOTIENT FAMILIAL', 'PRELEVEMENT A LA SOURCE', 'NUMERO FISCAL', 'CONTRIBUABLE', 'IDENTIFIANT FISCAL']],
+  ['taxe', ['TAXE D HABITATION', 'TAXE FONCIERE', 'TAXE DE SERVICES COMMUNAUX', 'VIGNETTE AUTOMOBILE', 'TAXE SPECIALE ANNUELLE'], ['COMMUNE', 'MONTANT A PAYER', 'ARTICLE', 'ROLE']],
+  ['rib', ['RELEVE D IDENTITE BANCAIRE', 'RIB', 'IBAN', 'ATTESTATION BANCAIRE', 'ATTESTATION DE SOLDE'], ['BIC', 'SWIFT', 'CODE BANQUE', 'CLE RIB', 'TITULAIRE DU COMPTE', 'DOMICILIATION']],
+  ['releve', ['RELEVE DE COMPTE', 'RELEVE BANCAIRE', 'EXTRAIT DE COMPTE'], ['SOLDE', 'DEBIT', 'ANCIEN SOLDE', 'NOUVEAU SOLDE', 'VIREMENT', 'AGENCE', 'OPERATIONS']],
+  ['credit', ['OFFRE DE PRET', 'CONTRAT DE CREDIT', 'TABLEAU D AMORTISSEMENT', 'ECHEANCIER', 'PRET IMMOBILIER', 'CREDIT A LA CONSOMMATION'], ['TAEG', 'MENSUALITE', 'CAPITAL RESTANT', 'TAUX', 'DUREE DU PRET']],
+  ['epargne', ['PLAN D EPARGNE', 'LIVRET A', 'RELEVE DE SITUATION', 'RETRAITE COMPLEMENTAIRE', 'COMPTE TITRES'], ['VERSEMENTS', 'PLUS VALUES', 'ENCOURS', 'EPARGNE']],
+  ['salaire', ['BULLETIN DE PAIE', 'BULLETIN DE SALAIRE', 'FICHE DE PAIE', 'SALAIRE DE BASE'], ['COTISATIONS', 'SALAIRE BRUT', 'NET IMPOSABLE', 'NET A PAYER', 'EMPLOYEUR', 'CONGES PAYES', 'MATRICULE', 'IGR', 'HEURES']],
+  ['contrat_travail', ['CONTRAT DE TRAVAIL', 'CONTRAT A DUREE INDETERMINEE', 'CONTRAT A DUREE DETERMINEE', 'PROMESSE D EMBAUCHE'], ['PERIODE D ESSAI', 'REMUNERATION', 'EMPLOYEUR', 'SALARIE', 'FONCTIONS', 'CONVENTION COLLECTIVE', 'CDI', 'CDD']],
+  ['attestation_travail', ['ATTESTATION DE TRAVAIL', 'ATTESTATION EMPLOYEUR', 'CERTIFICAT DE TRAVAIL', 'ATTESTATION DE SALAIRE'], ['EN QUALITE DE', 'DEPUIS LE', 'POUR SERVIR ET VALOIR', 'EMPLOYE', 'SOCIETE']],
+  ['cv', ['CURRICULUM VITAE', 'LETTRE DE MOTIVATION'], ['EXPERIENCE PROFESSIONNELLE', 'EXPERIENCES PROFESSIONNELLES', 'FORMATION', 'COMPETENCES', 'LANGUES', 'CENTRES D INTERET']],
+  ['chomage', ['POLE EMPLOI', 'FRANCE TRAVAIL', 'ALLOCATION CHOMAGE', 'RELEVE DE CARRIERE', 'PENSION DE RETRAITE', 'CAISSE DE RETRAITE', 'CIMR', 'RCAR'], ['ALLOCATION', 'PENSION', 'TRIMESTRES']],
+  ['carte_grise', ['CERTIFICAT D IMMATRICULATION', 'CARTE GRISE'], ['MARQUE', 'NUMERO DE CHASSIS', 'PUISSANCE FISCALE', 'PREMIERE MISE EN CIRCULATION', 'PTAC', 'CARBURANT', 'GENRE', 'NUMERO D IMMATRICULATION']],
+  ['controle_technique', ['CONTROLE TECHNIQUE', 'VISITE TECHNIQUE'], ['DEFAILLANCES', 'CONTRE VISITE', 'PROCHAIN CONTROLE', 'KILOMETRAGE', 'IMMATRICULATION']],
+  ['amende', ['AVIS DE CONTRAVENTION', 'AMENDE FORFAITAIRE', 'PROCES VERBAL D INFRACTION', 'CONTRAVENTION'], ['INFRACTION', 'RADAR', 'EXCES DE VITESSE', 'MAJOREE', 'ANTAI']],
+  ['entretien', ['ORDRE DE REPARATION', 'VIDANGE', 'REVISION DU VEHICULE'], ['PNEUS', 'PLAQUETTES', 'FILTRE', 'KILOMETRAGE', 'GARAGE', 'IMMATRICULATION']],
+  ['assurance_auto', ['ATTESTATION D ASSURANCE AUTOMOBILE', 'ASSURANCE AUTOMOBILE', 'CARTE VERTE', 'ASSURANCE AUTO'], ['IMMATRICULATION', 'VEHICULE', 'CONDUCTEUR', 'BONUS', 'TOUS RISQUES', 'AU TIERS']],
+  ['assurance_habitation', ['ASSURANCE HABITATION', 'MULTIRISQUE HABITATION'], ['RESPONSABILITE CIVILE', 'LOGEMENT ASSURE', 'DEGATS DES EAUX', 'INCENDIE', 'RISQUE ASSURE']],
+  ['assurance_vie', ['ASSURANCE VIE', 'CONTRAT DE PREVOYANCE', 'ASSURANCE DECES'], ['BENEFICIAIRES', 'CAPITAL DECES', 'RENTE', 'SOUSCRIPTEUR', 'PREVOYANCE']],
+  ['securite_sociale', ['ATTESTATION DE DROITS', 'CNSS', 'CAISSE NATIONALE DE SECURITE SOCIALE', 'CNOPS', 'CAISSE D ALLOCATIONS FAMILIALES', 'ATTESTATION D IMMATRICULATION', 'ALLOCATIONS FAMILIALES', 'ASSURANCE MALADIE OBLIGATOIRE'], ['IMMATRICULATION', 'AFFILIATION', 'AYANTS DROIT', 'AMO', 'CAF', 'ASSURE SOCIAL']],
+  ['sinistre', ['CONSTAT AMIABLE', 'DECLARATION DE SINISTRE'], ['DOMMAGES', 'EXPERTISE', 'INDEMNISATION', 'ACCIDENT', 'SINISTRE']],
+  ['assurance_autre', ['ATTESTATION D ASSURANCE', 'CONDITIONS PARTICULIERES', 'POLICE D ASSURANCE', 'AVIS D ECHEANCE'], ['ASSURE', 'ASSUREUR', 'PRIME', 'GARANTIES', 'ECHEANCE', 'COTISATION']],
+  ['bail', ['CONTRAT DE BAIL', 'CONTRAT DE LOCATION', 'BAIL D HABITATION'], ['BAILLEUR', 'PRENEUR', 'LOCATAIRE', 'LOYER MENSUEL', 'DEPOT DE GARANTIE', 'ETAT DES LIEUX', 'BAIL']],
+  ['quittance', ['QUITTANCE DE LOYER', 'RECU DE LOYER', 'QUITTANCE'], ['LOYER', 'CHARGES', 'BAILLEUR', 'LOCATAIRE']],
+  ['titre_propriete', ['TITRE FONCIER', 'TITRE DE PROPRIETE', 'ACTE DE VENTE', 'ACTE NOTARIE', 'COMPROMIS DE VENTE', 'CONSERVATION FONCIERE'], ['ACQUEREUR', 'VENDEUR', 'PRIX DE VENTE', 'PARCELLE', 'NOTAIRE']],
+  ['energie', ['FACTURE D ELECTRICITE', 'FACTURE D EAU', 'FACTURE DE GAZ', 'LYDEC', 'REDAL', 'AMENDIS', 'ONEE', 'RADEEMA', 'EDF', 'ENGIE', 'VEOLIA'], ['KWH', 'CONSOMMATION', 'INDEX', 'COMPTEUR', 'ELECTRICITE', 'EAU POTABLE', 'ASSAINISSEMENT']],
+  ['syndic', ['SYNDIC', 'COPROPRIETE', 'APPEL DE FONDS', 'CHARGES DE COPROPRIETE'], ['COPROPRIETAIRE', 'TANTIEMES', 'RESIDENCE']],
+  ['travaux', ['DEVIS', 'FACTURE DE TRAVAUX'], ['MAIN D OEUVRE', 'FOURNITURE', 'POSE', 'CHANTIER']],
+  ['telephone', ['MAROC TELECOM', 'INWI', 'SFR', 'BOUYGUES TELECOM', 'FREE MOBILE', 'FORFAIT MOBILE', 'FIBRE OPTIQUE', 'BOX INTERNET', 'ADSL'], ['FORFAIT', 'APPELS', 'SMS', 'DATA', 'LIGNE', 'INTERNET', 'ORANGE', 'IAM']],
+  ['certificat_scolarite', ['CERTIFICAT DE SCOLARITE', 'ATTESTATION DE SCOLARITE', 'ATTESTATION D INSCRIPTION', 'CERTIFICAT D INSCRIPTION', 'FICHE D INSCRIPTION'], ['ANNEE SCOLAIRE', 'ELEVE', 'CLASSE', 'ECOLE', 'COLLEGE', 'LYCEE', 'UNIVERSITE', 'NIVEAU']],
+  ['bulletin', ['BULLETIN SCOLAIRE', 'BULLETIN DE NOTES', 'RELEVE DE NOTES', 'BULLETIN TRIMESTRIEL', 'BULLETIN SEMESTRIEL'], ['MOYENNE', 'APPRECIATION', 'TRIMESTRE', 'SEMESTRE', 'PROFESSEUR PRINCIPAL', 'MATIERES', 'RANG']],
+  ['diplome', ['DIPLOME', 'BACCALAUREAT', 'ATTESTATION DE REUSSITE'], ['MENTION', 'SESSION', 'JURY', 'ADMIS', 'LICENCE', 'MASTER', 'BREVET']],
+  ['scolarite_facture', ['FRAIS DE SCOLARITE', 'FRAIS D INSCRIPTION', 'CANTINE', 'TRANSPORT SCOLAIRE'], ['MENSUALITE', 'ELEVE', 'ECOLE', 'MONTANT']],
+  ['billet', ['CARTE D EMBARQUEMENT', 'BOARDING PASS', 'E TICKET', 'RESERVATION DE VOL', 'BILLET'], ['VOL', 'FLIGHT', 'GATE', 'SIEGE', 'SEAT', 'DEPART', 'ARRIVEE', 'PASSAGER', 'PNR', 'TRAIN', 'VOITURE']],
+  ['visa', ['VISA', 'SCHENGEN', 'ESTA', 'AUTORISATION DE VOYAGE'], ['DUREE DU SEJOUR', 'NOMBRE D ENTREES', 'CONSULAT', 'AMBASSADE']],
+  ['reservation', ['CONFIRMATION DE RESERVATION', 'LOCATION DE VOITURE', 'AIRBNB', 'BOOKING'], ['NUITS', 'CHAMBRE', 'HOTEL', 'CHECK IN', 'CHECK OUT', 'ARRIVEE', 'DEPART']],
+  ['veterinaire', ['VETERINAIRE', 'PASSEPORT POUR ANIMAL', 'CLINIQUE VETERINAIRE'], ['CHIEN', 'CHAT', 'RACE', 'PUCE', 'TATOUAGE', 'RAGE']],
+  ['garantie', ['CERTIFICAT DE GARANTIE', 'BON DE GARANTIE', 'EXTENSION DE GARANTIE', 'GARANTIE CONSTRUCTEUR'], ['GARANTIE', 'NUMERO DE SERIE', 'DATE D ACHAT', 'DUREE DE GARANTIE']],
+  ['notice', ['MODE D EMPLOI', 'NOTICE D UTILISATION', 'MANUEL D UTILISATION', 'GUIDE D INSTALLATION'], ['CONSIGNES DE SECURITE', 'INSTALLATION', 'CARACTERISTIQUES TECHNIQUES']],
+  ['abonnement', ['ABONNEMENT', 'CARTE D ABONNEMENT'], ['MENSUEL', 'RESILIATION', 'RENOUVELLEMENT', 'TACITE RECONDUCTION', 'PRELEVEMENT']],
+  ['facture', ['FACTURE', 'TICKET DE CAISSE', 'BON DE LIVRAISON'], ['TOTAL TTC', 'TVA', 'QUANTITE', 'PRIX UNITAIRE', 'MONTANT HT', 'NET A PAYER']],
+  ['contrat', ['CONTRAT', 'CONDITIONS GENERALES', 'CONVENTION'], ['ENTRE LES SOUSSIGNES', 'DUREE', 'RESILIATION', 'SIGNATURE', 'OBJET DU CONTRAT']],
+  ['attestation', ['ATTESTATION', 'JE SOUSSIGNE'], ['POUR SERVIR ET VALOIR', 'ATTESTE', 'CERTIFIE']],
+  ['courrier', ['VEUILLEZ AGREER', 'MADAME MONSIEUR'], ['CORDIALEMENT', 'SALUTATIONS', 'OBJET']],
+];
+
+// Types généraux : retenus seulement si aucun type précis ne convient.
+const GENERIC_TYPES = new Set(['facture', 'contrat', 'abonnement', 'attestation', 'courrier']);
+
+// Meilleur type hors identité et santé : { type, score } ou null.
+export function otherType(idx) {
+  let best = null;
+  let generic = null;
+  for (const [type, strong, weak] of OTHER_RULES) {
+    const score = strong.filter((w) => hasPhrase(idx, w)).length * 3 + Math.min(weak.filter((w) => hasPhrase(idx, w)).length, 4);
+    if (score < 3) continue;
+    if (GENERIC_TYPES.has(type)) {
+      if (!generic || score > generic.score) generic = { type, score };
+    } else if (!best || score > best.score) best = { type, score };
+  }
+  return best ?? generic;
+}
+
+// Date de fin : « valable du … au … », « échéance », « jusqu'au », « prochain contrôle »…
+function endDate(T) {
+  const range = new RegExp(`\\bDU\\s+${DATE_RE.source}\\s+AU\\s+${DATE_RE.source}`).exec(T);
+  if (range) return toISO([range[0], range[4], range[5], range[6]]);
+  return (
+    datesFromText(T, 'autre').expiryDate ||
+    dateAfter(T, /DATE D.?ECHEANCE|ECHEANCE|JUSQU.?AU|DATE DE FIN|FIN DE CONTRAT|PROCHAIN CONTROLE|PROCHAINE VISITE|VALIDE JUSQU|VALABLE AU|FIN DE GARANTIE/)
+  );
+}
+
+// ---------- Lien de parenté ----------
+
+const familyTokens = (name) => tokens(name).filter((t) => t.length >= 3);
+const yearsBetween = (a, b) => (Date.parse(b) - Date.parse(a)) / (365.25 * 86400000);
+
+// Devine le lien de parenté d'une personne lue sur un document avec l'administrateur du
+// foyer (« Moi »). Une proposition, toujours à confirmer : { relation, reason } ou null.
+// r : { holderName, sex, birthDate, people } ; members : [{ id, name, relation, birthDate, sex }].
+export function inferRelation(r, members = [], now = new Date()) {
+  if (!r?.holderName) return null;
+  const sex = r.sex || '';
+  const by = (m, f, n) => (sex === 'M' ? m : sex === 'F' ? f : n);
+  const me = members.find((m) => m.relation === 'moi') ?? members.find((m) => m.role === 'admin');
+  const isMember = (name, m) => !!m && matchMember([m], { givenNames: name }) === m.id;
+  const withRel = (...rels) => members.filter((m) => rels.includes(m.relation));
+  for (const p of r.people ?? []) {
+    if (p.role === 'pere' || p.role === 'mere') {
+      const parentWord = p.role === 'pere' ? 'père' : 'mère';
+      if (isMember(p.name, me) || withRel('conjoint').some((m) => isMember(p.name, m)))
+        return { relation: by('fils', 'fille', 'enfant'), reason: `${p.name} figure comme ${parentWord} sur le document` };
+      if (withRel('pere', 'mere', 'parent').some((m) => isMember(p.name, m)))
+        return { relation: by('frere', 'soeur', 'fratrie'), reason: `même ${parentWord} que vous (${p.name})` };
+      if (withRel('fils', 'fille', 'enfant').some((m) => isMember(p.name, m)))
+        return { relation: 'petitenfant', reason: `${p.name}, votre enfant, figure comme ${parentWord}` };
+    }
+    if (p.role === 'conjoint' && isMember(p.name, me)) return { relation: 'conjoint', reason: 'vous figurez comme conjoint(e) sur le document' };
+  }
+  if (!me) return null;
+  // Nom de famille commun : un mot placé en tête ou en fin dans les deux noms
+  // (les documents écrivent « NOM Prénom » ou « Prénom NOM »).
+  const edges = (name) => {
+    const t = familyTokens(name);
+    return new Set([t[0], t[t.length - 1]].filter(Boolean));
+  };
+  const mine = edges(me.name);
+  const shared = [...edges(r.holderName)].some((t) => mine.has(t));
+  if (!shared) return null;
+  if (r.birthDate && me.birthDate) {
+    const diff = yearsBetween(me.birthDate, r.birthDate);
+    const years = Math.round(Math.abs(diff));
+    if (diff >= 15) return { relation: by('fils', 'fille', 'enfant'), reason: `même nom de famille, né(e) ${years} ans après vous` };
+    if (diff <= -40) return { relation: 'grandparent', reason: `même nom de famille, né(e) ${years} ans avant vous` };
+    if (diff <= -15) return { relation: by('pere', 'mere', 'parent'), reason: `même nom de famille, né(e) ${years} ans avant vous` };
+    return { relation: by('frere', 'soeur', 'fratrie'), reason: `même nom de famille, ${years ? `${years} an${years > 1 ? 's' : ''} d’écart` : 'même âge'}` };
+  }
+  if (r.birthDate && yearsBetween(r.birthDate, now.toISOString()) < 18)
+    return { relation: by('fils', 'fille', 'enfant'), reason: 'même nom de famille, mineur(e)' };
+  return null;
 }
 
 // ---------- Synthèse ----------
 
 // texts : textes lus sur chaque page (et éventuellement une seconde lecture de la bande MRZ).
+// Chaque document reçoit un espace (module) et un type ; s'il n'est pas reconnu mais qu'il
+// contient du texte, il est rangé dans « Autres documents » (confiance « faible »).
+// Pour tous les documents : personne concernée, sexe, autres personnes citées, et lien de
+// parenté proposé quand la personne n'est pas dans le foyer.
 export function analyzeTexts(texts, members = []) {
+  const r = classify(texts, members);
+  if (!r) return null;
+  r.module = moduleOfType(r.type);
+  if (r.holderName && !r.ownerId) r.relationHint = inferRelation(r, members);
+  return r;
+}
+
+function classify(texts, members) {
   const all = texts.filter(Boolean).join('\n');
   const T = norm(all);
   const mrz = parseMRZ(all);
   const kw = TYPE_KEYWORDS.find(([, re]) => re.test(T))?.[0] ?? null;
+  const people = peopleFromText(T);
 
   if (mrz && mrz.passed >= 2) {
     // La bande MRZ fait foi ; les mots-clés aident à départager carte / titre de séjour.
@@ -616,7 +826,6 @@ export function analyzeTexts(texts, members = []) {
     const { issueDate } = datesFromText(T, type);
     return {
       type,
-      module: 'identite',
       confidence: mrz.valid ? 'sure' : 'probable',
       source: 'mrz',
       number: mrz.number,
@@ -624,6 +833,8 @@ export function analyzeTexts(texts, members = []) {
       givenNames: mrz.givenNames,
       holderName: [mrz.givenNames, mrz.surname].filter(Boolean).join(' '),
       birthDate: mrz.birthDate,
+      sex: mrz.sex || sexFromText(T),
+      people,
       expiryDate: mrz.expiryDate,
       issueDate,
       ownerId: matchMember(members, { givenNames: mrz.givenNames, surname: mrz.surname }),
@@ -632,66 +843,84 @@ export function analyzeTexts(texts, members = []) {
 
   const idx = wordIndex(T);
   const health = healthType(idx);
+  const other = otherType(idx);
   const kwFuzzy = kw ?? TYPE_PHRASES.find(([, list]) => list.some((p) => hasPhrase(idx, p)))?.[0] ?? null;
   const holder = withAccents(personFromText(T), all);
-  const owner = () => (holder ? matchMember(members, { givenNames: holder }) : null) ?? matchMember(members, { text: all });
+  // Un nom a été lu : on ne cherche que lui (pas un nom de famille croisé ailleurs dans le texte).
+  const owner = () => (holder ? matchMember(members, { givenNames: holder }) : matchMember(members, { text: all }));
+  const birthDate = birthDateFromText(T);
+  const common = { holderName: holder, birthDate, sex: sexFromText(T), people };
 
-  // Un document clairement médical l'emporte sur une simple mention (« carte Vitale »…).
-  if (health && (!kwFuzzy || (health.score >= 3 && health.context >= 2))) {
-    const birthDate = birthDateFromText(T);
+  // Un document clairement médical l'emporte sur une simple mention (« carte CNSS »…).
+  const healthWins = health && (!other || health.score >= other.score);
+  if (healthWins && (!kwFuzzy || (health.score >= 3 && health.context >= 2))) {
     const doctor = withAccents(doctorFromText(T), all);
     const facility = facilityFromText(T);
     let label = HEALTH_LABELS[health.type];
     if (health.type === 'imagerie') label = IMAGING_NAMES.find(([w]) => hasPhrase(idx, w))?.[1] ?? label;
     const who = doctor || facility;
     return {
+      ...common,
       type: health.type,
-      module: 'sante',
       confidence: 'probable',
       source: 'texte',
       titleHint: who ? `${label} – ${who}` : label,
       issuer: who,
       specialty: specialtyFromText(T, health.type),
       number: '',
-      holderName: holder,
-      birthDate,
       issueDate: documentDate(T, birthDate),
       expiryDate: '',
       ownerId: owner(),
     };
   }
 
-  if (kwFuzzy) {
-    const { issueDate, expiryDate } = datesFromText(T, kwFuzzy);
+  // Papier d'identité, sauf si le texte ressemble nettement à un autre document
+  // (une attestation qui cite un numéro de carte d'identité, par exemple).
+  if (kwFuzzy && (!other || other.score < 5 || (kwFuzzy === 'vitale' && other.type === 'securite_sociale'))) {
+    const { issueDate, expiryDate: exp } = datesFromText(T, kwFuzzy);
+    const expiryDate = exp || (kwFuzzy === 'visa' ? endDate(T) : '');
     return {
+      ...common,
       type: kwFuzzy,
-      module: 'identite',
       confidence: 'probable',
       source: 'texte',
       number: numberFromText(T, kwFuzzy),
-      holderName: holder,
       issueDate,
       expiryDate,
       ownerId: owner(),
     };
   }
 
-  const other = OTHER_KEYWORDS.find(([, , re]) => re.test(T));
   if (other) {
-    const { issueDate, expiryDate } = datesFromText(T, 'autre');
+    const org = orgFromText(T);
+    const label = typeShort(other.type);
     return {
-      type: 'autre',
-      module: 'identite',
+      ...common,
+      type: other.type,
       confidence: 'probable',
       source: 'texte',
-      titleHint: other[0],
-      futureModule: other[1],
-      number: '',
-      holderName: holder,
-      issueDate,
-      expiryDate,
+      titleHint: org ? `${label} – ${org}` : label,
+      issuer: org,
+      number: numberFromText(T, other.type),
+      issueDate: documentDate(T, birthDate),
+      expiryDate: typeExpires(other.type) ? endDate(T) : '',
       ownerId: owner(),
     };
   }
-  return null;
+
+  // Rien de reconnu, mais du texte : rangé dans « Autres documents », à vérifier.
+  if (T.replace(/[^A-Z0-9]/g, '').length < 25) return null;
+  const org = orgFromText(T);
+  return {
+    ...common,
+    type: 'autre',
+    confidence: 'faible',
+    source: 'texte',
+    titleHint: org ? `Document – ${org}` : '',
+    issuer: org,
+    number: '',
+    issueDate: documentDate(T, birthDate),
+    expiryDate: '',
+    ownerId: owner(),
+  };
 }
