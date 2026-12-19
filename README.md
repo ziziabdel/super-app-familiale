@@ -14,6 +14,7 @@ Cahier des charges : https://claude.ai/artifact/8nLBpP7kMxvViYj1exTLhm
 - Aperçu « Voir en tant que » : ce que chaque membre verra.
 - Module « Identité et papiers » : carte d'identité, passeport, permis, titre de séjour, livret de famille, actes, carte Vitale… avec photos ou PDF, numéro, dates et notes.
 - Scanner intégré : photo avec l'appareil du téléphone, détection des bords (ajustables du doigt), page redressée, ombres retirées, rendus Document, Gris, Noir et blanc ou Original. Plusieurs pages forment un seul PDF. Tout est fait sur l'appareil, rien n'est envoyé.
+- Reconnaissance automatique, sur l'appareil (rien n'est envoyé) : après un scan ou l'import d'une photo, l'app lit le document (OCR Tesseract, fourni dans `vendor/`), reconnaît sa nature (passeport, carte d'identité, titre de séjour, permis, actes…), lit la bande MRZ avec ses chiffres de contrôle, et propose le titulaire, le numéro et les dates. Rien n'est rempli sans validation. Désactivable dans les Réglages.
 - Fichiers : import de photos et de documents (PDF, Word, Excel…) depuis le téléphone, directement depuis la fiche d'un document ; visionneuse plein écran ; bouton « Enregistrer » qui ouvre la feuille de partage du téléphone (enregistrer dans Photos ou Fichiers, envoyer par e-mail…), « Télécharger » sur ordinateur.
 - Alertes d'expiration sur l'accueil, et notification à l'ouverture si elle est autorisée.
 - Recherche dans tous les documents, sans tenir compte des accents.
@@ -53,10 +54,12 @@ Pensez à télécharger régulièrement une sauvegarde (Réglages, puis Sauvegar
 ## Tests
 
 ```
-node --test tests/unit.test.mjs tests/scan.test.mjs   # chiffrement, dates, calculs du scanner
+node --test tests/unit.test.mjs tests/scan.test.mjs tests/recognize.test.mjs   # chiffrement, dates, scanner, reconnaissance
 node tests/e2e.cjs                                    # parcours complet dans un navigateur (Playwright)
 node tests/e2e-scan.cjs                               # scanner : photo de biais → PDF de 2 pages
 node tests/e2e-fichiers.cjs                           # import, visionneuse, enregistrement et téléchargement
+node tests/e2e-reconnaissance.cjs                     # faux passeport et permis : lecture et pré-remplissage
+npm test                                              # tout
 ```
 
 Le test de bout en bout vérifie : création du coffre, clé de secours, ajout d'un membre, ajout d'un document avec photo, alerte d'expiration, recherche, partage par groupe, verrouillage, absence de données en clair, sauvegarde, restauration sur un autre navigateur et récupération avec la clé de secours.
@@ -74,8 +77,11 @@ Le test de bout en bout vérifie : création du coffre, clé de secours, ajout d
 | `js/modules.js` | Liste des modules et types de documents |
 | `js/scanner.js` | Écrans du scanner |
 | `js/scan.js` | Calculs du scanner : bords, redressement, ombres, PDF |
+| `js/recognize.js` | Reconnaissance : bande MRZ, mots-clés, dates, titulaire |
+| `js/ocr.js` | Lecture du texte des images, sur l'appareil |
+| `vendor/tesseract/` | Moteur OCR Tesseract.js 7 (Apache 2.0) et modèle français |
 | `js/scan-worker.js` | Calculs du scanner en arrière-plan, pour garder l'écran fluide |
 | `sw.js` | Fonctionnement hors ligne |
 | `manifest.webmanifest`, `icons/` | Installation sur l'écran d'accueil |
 
-Aucune dépendance, aucune étape de compilation : les fichiers sont servis tels quels.
+Aucune étape de compilation. Seule dépendance : Tesseract.js, copié tel quel dans `vendor/` : les fichiers sont servis tels quels.

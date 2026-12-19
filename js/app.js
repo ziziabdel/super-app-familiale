@@ -3,6 +3,8 @@ import * as S from './store.js';
 import { MODULES, ID_TYPES, ROLES, BUILTIN_GROUPS, typeLabel, roleLabel } from './modules.js';
 import { expiryStatus, describeExpiry, formatDateFR, todayISO } from './dates.js';
 import { openScanner } from './scanner.js';
+import { analyzeTexts } from './recognize.js';
+import { readImages, ocrSupported } from './ocr.js';
 
 const app = document.getElementById('app');
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
@@ -691,6 +693,14 @@ function viewDocForm(id, params) {
     existing ? 'Modifier le document' : 'Nouveau document',
     `
     <form id="doc-form" class="form card">
+      <div class="scan-zone">
+        <button type="button" class="btn primary" id="scan-btn">${ICON.camera}<span>Scanner le document</span></button>
+        <p class="hint">Bords détectés, page redressée, ombres retirées.${state.settings.autoRecognize !== false ? ' Le type, le numéro et les dates sont lus automatiquement, sur votre téléphone.' : ''}</p>
+        <div id="scan-list" class="scan-list"></div>
+        <label class="btn file-btn import-btn">${ICON.plus}<span>Importer photos ou fichiers</span><input name="files" type="file" accept="${FILE_ACCEPT}" multiple aria-label="Ou ajouter des photos ou des fichiers (PDF, Word, Excel…)"></label>
+        <p class="hint picked" id="files-picked">PDF, Word, Excel, photos : jusqu’à 25 Mo par fichier.</p>
+      </div>
+      <div id="suggest" class="suggest" hidden aria-live="polite"></div>
       <label>Type de document<select name="type">${ID_TYPES.map((t) => opt(t.id, t.label, t.id === doc.type)).join('')}</select></label>
       <label>Titulaire<select name="ownerId">${members().map((m) => opt(m.id, m.name, m.id === doc.ownerId)).join('')}</select></label>
       <label>Intitulé (facultatif)<input name="title" maxlength="80" value="${esc(doc.title)}" placeholder="Ex. : Passeport de Léa"></label>
@@ -710,12 +720,6 @@ function viewDocForm(id, params) {
               .join('')}</fieldset>`
           : ''
       }
-      <div class="scan-zone">
-        <button type="button" class="btn primary" id="scan-btn">${ICON.camera}<span>Scanner le document</span></button>
-        <p class="hint">Bords détectés, page redressée, ombres retirées. Plusieurs pages deviennent un seul PDF.</p>
-        <div id="scan-list" class="scan-list"></div>
-      </div>
-      <label>Ou ajouter des photos ou des fichiers (PDF, Word, Excel…)<input name="files" type="file" accept="${FILE_ACCEPT}" multiple></label>
       <div class="actions">
         <button class="btn primary" type="submit">Enregistrer</button>
         <a class="btn" href="${existing ? `#/doc/${esc(existing.id)}` : `#/module/${esc(moduleId)}`}">Annuler</a>
@@ -730,7 +734,7 @@ function viewDocForm(id, params) {
   const renderScans = () => {
     scanList.innerHTML = scans
       .map(
-        (s, i) => `<div class="scan-item">${ICON.file}<span><strong>${esc(s.file.name)}</strong><small>${s.pages} page${s.pages > 1 ? 's' : ''} · ${(s.file.size / 1048576).toFixed(1).replace('.', ',')} Mo · sera chiffré à l'enregistrement</small></span><button type="button" class="icon-btn" data-scan-remove="${i}" aria-label="Retirer ce scan">×</button></div>`,
+        (s, i) => `<div class="scan-item">${ICON.file}<span><strong>${esc(s.file.name)}</strong><small>${s.pages} page${s.pages > 1 ? 's' : ''} · ${formatSize(s.file.size)} · sera chiffré à l'enregistrement</small></span><button type="button" class="icon-btn" data-scan-remove="${i}" aria-label="Retirer ce scan">×</button></div>`,
       )
       .join('');
   };
@@ -740,6 +744,87 @@ function viewDocForm(id, params) {
     scans.splice(Number(b.dataset.scanRemove), 1);
     renderScans();
   });
+  // ---- Reconnaissance automatique ----
+  const box = document.getElementById('suggest');
+  let run = 0;
+  const memberList = members();
+  const setField = (name, value) => {
+    const el = form.elements[name];
+    if (!el || !value) return false;
+    if (el.tagName === 'SELECT' && ![...el.options].some((o) => o.value === value)) return false;
+    el.value = value;
+    el.classList.add('autofilled');
+    el.addEventListener('input', () => el.classList.remove('autofilled'), { once: true });
+    return true;
+  };
+  const showSuggestion = (r) => {
+    box.hidden = false;
+    if (!r) {
+      box.className = 'suggest none';
+      box.innerHTML = `<p>${ICON.search}<span>Je n'ai pas reconnu ce document. Remplissez les informations vous-même.</span></p><button type="button" class="icon-btn" data-sg="close" aria-label="Fermer">×</button>`;
+      return;
+    }
+    const owner = r.ownerId ? state.members.get(r.ownerId)?.name : '';
+    const label = r.titleHint || typeLabel(r.type);
+    const line = (k, v) => (v ? `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>` : '');
+    box.className = 'suggest';
+    box.innerHTML = `
+      <div class="suggest-head"><span class="suggest-kicker">${ICON.sparkle}<span>Reconnaissance automatique</span></span>
+        <span class="badge ${r.confidence === 'sure' ? 'good' : 'warn'}">${r.confidence === 'sure' ? 'Lecture sûre' : 'À vérifier'}</span></div>
+      <p class="suggest-title">On dirait : <strong>${esc(label)}</strong></p>
+      <dl>
+        ${line('Titulaire', owner || (r.holderName ? `${r.holderName} (pas dans le foyer)` : ''))}
+        ${line('Numéro', r.number)}
+        ${line('Délivré le', formatDateFR(r.issueDate))}
+        ${line('Expire le', formatDateFR(r.expiryDate))}
+      </dl>
+      ${r.futureModule ? `<p class="hint">L’espace « ${esc(r.futureModule)} » arrive bientôt : ce document sera rangé dans « Autre document » en attendant.</p>` : ''}
+      ${r.holderName && !owner ? '<p class="hint">Ajoutez cette personne dans l’onglet Foyer pour que l’app la reconnaisse la prochaine fois.</p>' : ''}
+      <div class="suggest-actions"><button type="button" class="btn primary" data-sg="apply">${ICON.check}<span>Valider et remplir</span></button><button type="button" class="btn" data-sg="close">Ignorer</button></div>`;
+    box._result = r;
+  };
+  box.addEventListener('click', (e) => {
+    const a = e.target.closest('[data-sg]')?.dataset.sg;
+    if (a === 'close') box.hidden = true;
+    if (a === 'apply') {
+      const r = box._result;
+      setField('type', r.type);
+      setField('ownerId', r.ownerId);
+      setField('number', r.number);
+      setField('issueDate', r.issueDate);
+      setField('expiryDate', r.expiryDate);
+      if (r.titleHint && !form.elements.title.value) setField('title', r.titleHint);
+      box.className = 'suggest done';
+      box.innerHTML = `<p>${ICON.check}<span>Informations pré-remplies (surlignées). Vérifiez-les, puis touchez « Enregistrer ».</span></p>`;
+    }
+  });
+  const analyze = async (blobs) => {
+    if (state.settings.autoRecognize === false || !blobs.length || !ocrSupported()) return;
+    const id = ++run;
+    box.hidden = false;
+    box.className = 'suggest loading';
+    box.innerHTML = `<p><span class="spinner small" aria-hidden="true"></span><span>Lecture du document… Tout se fait sur votre téléphone, rien n’est envoyé.</span></p>`;
+    box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    try {
+      const texts = await readImages(blobs.slice(0, 3));
+      if (id !== run || !box.isConnected) return;
+      showSuggestion(analyzeTexts(texts, memberList));
+    } catch (err) {
+      console.warn('OCR', err);
+      if (id !== run || !box.isConnected) return;
+      box.className = 'suggest none';
+      box.innerHTML = `<p>${ICON.alert}<span>La lecture automatique n’a pas fonctionné sur cet appareil. Remplissez les informations vous-même.</span></p><button type="button" class="icon-btn" data-sg="close" aria-label="Fermer">×</button>`;
+    }
+  };
+  form.elements.files.addEventListener('change', (e) => {
+    const picked = [...e.target.files];
+    document.getElementById('files-picked').textContent = picked.length
+      ? `${picked.length} fichier${picked.length > 1 ? 's' : ''} choisi${picked.length > 1 ? 's' : ''} : ${picked.map((f) => f.name).join(', ')}`
+      : 'PDF, Word, Excel, photos : jusqu’à 25 Mo par fichier.';
+    const images = [...e.target.files].filter((f) => f.type.startsWith('image/'));
+    if (images.length) analyze(images);
+  });
+
   if (params?.get('scan') === '1') {
     history.replaceState(null, '', `#/doc/new?module=${encodeURIComponent(moduleId)}`);
     setTimeout(() => document.getElementById('scan-btn')?.click(), 0);
@@ -750,7 +835,8 @@ function viewDocForm(id, params) {
       onDone: (scan) => {
         scans.push(scan);
         renderScans();
-        toast(`Scan ajouté (${scan.pages} page${scan.pages > 1 ? 's' : ''}). Pensez à enregistrer.`, 'success');
+        if (state.settings.autoRecognize === false || !ocrSupported()) toast(`Scan ajouté (${scan.pages} page${scan.pages > 1 ? 's' : ''}). Pensez à enregistrer.`, 'success');
+        analyze(scan.images ?? []);
       },
     }),
   );
@@ -966,6 +1052,9 @@ function viewSettings() {
       <label>Nom du foyer<input name="householdName" required maxlength="60" value="${esc(s.householdName)}"></label>
       <label>Verrouillage automatique après${sel('autoLockMinutes', [1, 5, 15, 30], s.autoLockMinutes, (v) => `${v} minute${v > 1 ? 's' : ''} sans activité`)}</label>
       <label>Prévenir avant une expiration${sel('warnDays', [30, 60, 90, 180], s.warnDays, (v) => `${v} jours avant`)}</label>
+      <h2 class="sub-h">Reconnaissance des documents</h2>
+      <label class="check"><input type="checkbox" name="autoRecognize" ${s.autoRecognize !== false ? 'checked' : ''}> Lire automatiquement les documents scannés (type, numéro, dates)</label>
+      <p class="hint">La lecture se fait sur votre téléphone : rien n'est envoyé. Une option d’intelligence artificielle en ligne, plus précise, sera proposée avec le compte et la synchronisation ; elle ne sera jamais activée sans votre accord.</p>
       <button class="btn primary" type="submit">Enregistrer</button>
     </form>
 
@@ -1020,7 +1109,7 @@ function viewSettings() {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = new FormData(form);
-    await save({ ...s, householdName: f.get('householdName').trim(), autoLockMinutes: Number(f.get('autoLockMinutes')), warnDays: Number(f.get('warnDays')) });
+    await save({ ...s, householdName: f.get('householdName').trim(), autoLockMinutes: Number(f.get('autoLockMinutes')), warnDays: Number(f.get('warnDays')), autoRecognize: f.get('autoRecognize') === 'on' });
     toast('Réglages enregistrés.', 'success');
     render();
   });

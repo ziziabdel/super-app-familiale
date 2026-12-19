@@ -330,8 +330,9 @@ export function openScanner({ onDone, toast }) {
       file = new File([buildPdf(pages)], `scan-${date}.pdf`, { type: 'application/pdf' });
     }
     const count = st.pages.length;
+    const images = st.pages.map((p) => p.blob);
     close();
-    onDone({ file, pages: count });
+    onDone({ file, pages: count, images });
   }
 
   root.addEventListener('change', (e) => {
