@@ -68,7 +68,7 @@ function isoIn(days) {
     await page.getByLabel('Numéro').fill('19AB12345');
     await page.getByLabel("Date d'expiration").fill(isoIn(30));
     await page.getByLabel('Visible par').selectOption({ label: 'Parents' });
-    await page.getByLabel('Ajouter des photos ou des PDF').setInputFiles(photo);
+    await page.getByLabel(/Ou ajouter des photos ou des fichiers/).setInputFiles(photo);
     await shot('03-nouveau-document');
     await page.getByRole('button', { name: 'Enregistrer' }).click();
     await page.getByRole('heading', { name: 'Passeport' }).waitFor();

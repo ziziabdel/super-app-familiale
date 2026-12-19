@@ -5,7 +5,17 @@ import { expiryStatus, describeExpiry, formatDateFR, todayISO } from './dates.js
 import { openScanner } from './scanner.js';
 
 const app = document.getElementById('app');
-const MAX_FILE_BYTES = 15 * 1024 * 1024;
+const MAX_FILE_BYTES = 25 * 1024 * 1024;
+// Photos, PDF et documents bureautiques courants.
+const FILE_ACCEPT = 'image/*,application/pdf,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.txt,.rtf,.csv,.heic,.heif';
+const isTouch = () => matchMedia('(pointer: coarse)').matches;
+const canShareFiles = (files) => {
+  try {
+    return isTouch() && !!navigator.canShare && navigator.canShare({ files });
+  } catch {
+    return false;
+  }
+};
 const GROUP_IDS = { self: 'g-self', parents: 'g-parents', all: 'g-all' };
 
 const state = {
@@ -62,6 +72,24 @@ function download(filename, data, mime) {
 function revokeUrls() {
   for (const u of state.urls) URL.revokeObjectURL(u);
   state.urls = [];
+  state.fileObjs = new Map();
+  document.querySelector('.viewer')?.remove();
+}
+
+// Feuille de partage du téléphone : « Enregistrer l'image » (Photos), « Enregistrer dans Fichiers », e-mail, WhatsApp…
+async function shareFiles(files) {
+  try {
+    await navigator.share({ files });
+  } catch (err) {
+    if (err?.name !== 'AbortError') toast('Le partage a échoué sur ce téléphone.', 'error');
+  }
+}
+
+async function encryptAndStore(prepared) {
+  const fileId = uid();
+  const { iv, ct } = await C.encryptBytes(state.dek, prepared.bytes);
+  await S.putBlob({ id: fileId, iv, ct });
+  return { id: fileId, name: prepared.name, mime: prepared.mime, size: prepared.bytes.length };
 }
 
 function setBusy(button, busy, label) {
@@ -96,6 +124,7 @@ const ICON = {
   check: svg('<path d="M5 12.5 10 17l9-10"/>'),
   sparkle: svg('<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/>'),
   chev: svg('<path d="m9 5 7 7-7 7"/>'),
+  download: svg('<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/>'),
 };
 
 // ---------- Données ----------
@@ -535,8 +564,12 @@ function viewDoc(id) {
       </dl>
     </div>
     <section>
-      <h2>Fichiers</h2>
-      <div class="files" id="files">${doc.files?.length ? doc.files.map((f) => `<div class="file-slot" data-file="${esc(f.id)}"><span class="muted">Déchiffrement…</span></div>`).join('') : '<p class="empty">Aucun fichier. Ajoutez une photo du document en le modifiant.</p>'}</div>
+      <div class="section-head">
+        <h2>Fichiers${doc.files?.length ? ` <span class="count-pill">${doc.files.length}</span>` : ''}</h2>
+        <label class="btn small file-btn">${ICON.plus}<span>Ajouter</span><input type="file" id="add-files" accept="${FILE_ACCEPT}" multiple aria-label="Ajouter des photos ou des fichiers"></label>
+      </div>
+      <div class="files" id="files">${doc.files?.length ? doc.files.map((f) => `<div class="file-slot" data-file="${esc(f.id)}"><span class="muted">Déchiffrement…</span></div>`).join('') : '<p class="empty">Aucun fichier. Touchez « Ajouter » pour importer des photos ou des documents depuis votre téléphone.</p>'}</div>
+      <div id="all-files-action"></div>
     </section>
     <div class="actions">
       <a class="btn primary" href="#/doc/${esc(doc.id)}/edit">Modifier</a>
@@ -545,7 +578,68 @@ function viewDoc(id) {
   `,
     { back: `#/module/${doc.module}` },
   );
+  document.getElementById('add-files').addEventListener('change', (e) => addFilesToDoc(doc, [...e.target.files]));
   renderFiles(doc);
+}
+
+async function addFilesToDoc(doc, files) {
+  const list = files.filter((x) => x && x.size > 0);
+  if (!list.length) return;
+  const tooBig = list.find((x) => x.size > MAX_FILE_BYTES);
+  if (tooBig) return toast(`« ${tooBig.name} » dépasse 25 Mo.`, 'error');
+  toast(`Chiffrement de ${list.length} fichier${list.length > 1 ? 's' : ''}…`);
+  try {
+    const added = [];
+    for (const file of list) added.push(await encryptAndStore(await prepareFile(file)));
+    const fresh = state.docs.get(doc.id) ?? doc;
+    await save({ ...fresh, files: [...(fresh.files ?? []), ...added] });
+    toast(`${added.length} fichier${added.length > 1 ? 's ajoutés' : ' ajouté'}.`, 'success');
+    render();
+  } catch (err) {
+    console.error(err);
+    toast("Impossible d'ajouter ces fichiers.", 'error');
+  }
+}
+
+function openViewer(fileId) {
+  const obj = state.fileObjs.get(fileId);
+  if (!obj) return;
+  document.querySelector('.viewer')?.remove();
+  const share = canShareFiles([obj.file]);
+  const el = document.createElement('div');
+  el.className = 'viewer';
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-modal', 'true');
+  el.setAttribute('aria-label', obj.file.name);
+  el.innerHTML = `
+    <div class="viewer-top">
+      <button class="viewer-btn" data-v="close" aria-label="Fermer">✕</button>
+      <span class="viewer-name">${esc(obj.file.name)}</span>
+      ${share
+        ? `<button class="viewer-btn" data-v="share">${ICON.download}<span>Enregistrer</span></button>`
+        : `<a class="viewer-btn" href="${obj.url}" download="${esc(obj.file.name)}">${ICON.download}<span>Télécharger</span></a>`}
+    </div>
+    <div class="viewer-body"><img src="${obj.url}" alt="${esc(obj.file.name)}"></div>`;
+  const close = () => {
+    el.remove();
+    document.body.classList.remove('no-scroll');
+    document.removeEventListener('keydown', onKey);
+  };
+  const onKey = (e) => e.key === 'Escape' && close();
+  el.addEventListener('click', (e) => {
+    const v = e.target.closest('[data-v]')?.dataset.v;
+    if (v === 'close' || e.target.classList.contains('viewer-body')) close();
+    if (v === 'share') shareFiles([obj.file]);
+  });
+  document.addEventListener('keydown', onKey);
+  document.body.classList.add('no-scroll');
+  document.body.appendChild(el);
+  el.querySelector('[data-v="close"]').focus();
+}
+
+function formatSize(bytes) {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} Ko`;
+  return `${(bytes / 1048576).toFixed(1).replace('.', ',')} Mo`;
 }
 
 async function renderFiles(doc) {
@@ -555,15 +649,34 @@ async function renderFiles(doc) {
     try {
       const rec = await S.getBlob(f.id);
       const bytes = await C.decryptBytes(state.dek, rec.iv, rec.ct);
-      const url = URL.createObjectURL(new Blob([bytes], { type: f.mime }));
+      const file = new File([bytes], f.name, { type: f.mime });
+      const url = URL.createObjectURL(file);
       state.urls.push(url);
-      const dl = `<a class="btn small" href="${url}" download="${esc(f.name)}">Télécharger</a>`;
-      slot.innerHTML = f.mime.startsWith('image/')
-        ? `<a href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="${esc(f.name)}"></a>${dl}`
-        : `<div class="file-generic">${ICON.file}<span>${esc(f.name)}</span></div><div class="file-actions"><a class="btn small" href="${url}" target="_blank" rel="noopener">Ouvrir</a>${dl}</div>`;
+      state.fileObjs.set(f.id, { file, url });
+      const isImage = f.mime.startsWith('image/');
+      const save = canShareFiles([file])
+        ? `<button type="button" class="btn small" data-share="${esc(f.id)}">${ICON.download}<span>Enregistrer</span></button>`
+        : `<a class="btn small" href="${url}" download="${esc(f.name)}">${ICON.download}<span>Télécharger</span></a>`;
+      const open = !isImage && !isTouch() ? `<a class="btn small" href="${url}" target="_blank" rel="noopener">Ouvrir</a>` : '';
+      slot.innerHTML = isImage
+        ? `<button type="button" class="file-thumb" data-view="${esc(f.id)}" aria-label="Agrandir ${esc(f.name)}"><img src="${url}" alt="${esc(f.name)}"></button><div class="file-actions">${save}</div>`
+        : `<div class="file-generic">${ICON.file}<span>${esc(f.name)}</span><small>${formatSize(f.size)}</small></div><div class="file-actions">${open}${save}</div>`;
     } catch {
       slot.innerHTML = '<span class="badge bad">Fichier illisible</span>';
     }
+  }
+  const box = app.querySelector('#files');
+  box?.addEventListener('click', (e) => {
+    const view = e.target.closest('[data-view]');
+    if (view) return openViewer(view.dataset.view);
+    const sh = e.target.closest('[data-share]');
+    if (sh) shareFiles([state.fileObjs.get(sh.dataset.share).file]);
+  });
+  const all = [...state.fileObjs.values()].map((o) => o.file);
+  const allBox = app.querySelector('#all-files-action');
+  if (allBox && all.length > 1 && canShareFiles(all)) {
+    allBox.innerHTML = `<button type="button" class="btn all-files">${ICON.download}<span>Tout enregistrer (${all.length} fichiers)</span></button>`;
+    allBox.querySelector('button').addEventListener('click', () => shareFiles(all));
   }
 }
 
@@ -602,7 +715,7 @@ function viewDocForm(id, params) {
         <p class="hint">Bords détectés, page redressée, ombres retirées. Plusieurs pages deviennent un seul PDF.</p>
         <div id="scan-list" class="scan-list"></div>
       </div>
-      <label>Ou ajouter des photos ou des PDF existants<input name="files" type="file" accept="image/*,application/pdf" multiple></label>
+      <label>Ou ajouter des photos ou des fichiers (PDF, Word, Excel…)<input name="files" type="file" accept="${FILE_ACCEPT}" multiple></label>
       <div class="actions">
         <button class="btn primary" type="submit">Enregistrer</button>
         <a class="btn" href="${existing ? `#/doc/${esc(existing.id)}` : `#/module/${esc(moduleId)}`}">Annuler</a>
@@ -647,7 +760,7 @@ function viewDocForm(id, params) {
     const btn = form.querySelector('button[type=submit]');
     const newFiles = f.getAll('files').filter((x) => x && x.size > 0);
     const tooBig = newFiles.find((x) => x.size > MAX_FILE_BYTES);
-    if (tooBig) return toast(`« ${tooBig.name} » dépasse 15 Mo.`, 'error');
+    if (tooBig) return toast(`« ${tooBig.name} » dépasse 25 Mo.`, 'error');
     setBusy(btn, true, 'Chiffrement…');
     try {
       const removeIds = new Set(f.getAll('removeFile'));
@@ -656,12 +769,7 @@ function viewDocForm(id, params) {
       const toStore = [];
       for (const s of scans) toStore.push({ bytes: new Uint8Array(await s.file.arrayBuffer()), mime: s.file.type, name: s.file.name });
       for (const file of newFiles) toStore.push(await prepareFile(file));
-      for (const prepared of toStore) {
-        const fileId = uid();
-        const { iv, ct } = await C.encryptBytes(state.dek, prepared.bytes);
-        await S.putBlob({ id: fileId, iv, ct });
-        kept.push({ id: fileId, name: prepared.name, mime: prepared.mime, size: prepared.bytes.length });
-      }
+      for (const prepared of toStore) kept.push(await encryptAndStore(prepared));
       const obj = {
         ...(existing ?? { id: uid(), kind: 'doc', module: moduleId, createdAt: new Date().toISOString() }),
         type: f.get('type'),
