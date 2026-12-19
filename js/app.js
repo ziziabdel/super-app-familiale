@@ -220,6 +220,14 @@ function personField(attr, { ownerId, newName = '', newRelation = '' }) {
     </div>`;
 }
 
+// Nom lu sur le document mais absent du foyer : on propose de l'ajouter, ou de l'ignorer.
+function personProposal(name, attr) {
+  return `<div class="person-suggest" role="group" aria-label="Personne absente du foyer">
+    <p>${ICON.users}<span><strong>${esc(name)}</strong>, lu sur le document, n’est pas dans votre foyer.</span></p>
+    <div class="person-suggest-actions"><button type="button" class="btn small primary" ${attr}="add">${ICON.plus}<span>Ajouter au foyer</span></button><button type="button" class="btn small" ${attr}="ignore">Ne pas en tenir compte</button></div>
+  </div>`;
+}
+
 // Retrouve un membre portant ce nom, ou le crée (rôle et groupe déduits du lien de parenté).
 async function ensureMember(name, relationId) {
   const wanted = norm(name).trim();
@@ -840,18 +848,27 @@ function viewDocForm(id, params) {
         <span class="badge ${r.confidence === 'sure' ? 'good' : 'warn'}">${r.confidence === 'sure' ? 'Lecture sûre' : 'À vérifier'}</span></div>
       <p class="suggest-title">On dirait : <strong>${esc(label)}</strong></p>
       <dl>
-        ${line('Personne', owner || (r.holderName ? `${r.holderName} (nouvelle personne)` : ''))}
+        ${line('Personne', owner)}
         ${line('Numéro', r.number)}
         ${line(r.module === 'sante' ? 'Médecin' : 'Délivré par', r.issuer)}
         ${line(r.module === 'sante' ? 'Date' : 'Délivré le', formatDateFR(r.issueDate))}
         ${line('Expire le', formatDateFR(r.expiryDate))}
       </dl>
       ${r.futureModule ? `<p class="hint">L’espace « ${esc(r.futureModule)} » arrive bientôt : ce document sera rangé dans « Autre document » en attendant.</p>` : ''}
-      ${r.holderName && !owner ? '<p class="hint">Vous pourrez l’ajouter à votre foyer en précisant le lien de parenté.</p>' : ''}
+      ${r.holderName && !owner ? personProposal(r.holderName, 'data-sg-person') : ''}
       <div class="suggest-actions"><button type="button" class="btn primary" data-sg="apply">${ICON.check}<span>Valider et remplir</span></button><button type="button" class="btn" data-sg="close">Ignorer</button></div>`;
+    box._addPerson = null;
     box._result = r;
   };
   box.addEventListener('click', (e) => {
+    const choice = e.target.closest('[data-sg-person]')?.dataset.sgPerson;
+    if (choice) {
+      box._addPerson = choice === 'add';
+      const p = box.querySelector('.person-suggest');
+      p.className = 'person-suggest decided';
+      p.innerHTML = `<p>${ICON.check}<span>${choice === 'add' ? `${esc(box._result.holderName)} sera ajouté(e) au foyer : choisissez le lien de parenté après « Valider et remplir ».` : 'Ce nom ne sera pas pris en compte.'}</span></p>`;
+      return;
+    }
     const a = e.target.closest('[data-sg]')?.dataset.sg;
     if (a === 'close') box.hidden = true;
     if (a === 'apply') {
@@ -859,7 +876,7 @@ function viewDocForm(id, params) {
       setField('type', r.type);
       adaptToType();
       if (r.ownerId) setField('ownerId', r.ownerId);
-      else if (r.holderName) {
+      else if (r.holderName && box._addPerson) {
         setField('ownerId', NEW_PERSON);
         setField('newName', r.holderName);
         togglePerson();
@@ -1234,13 +1251,15 @@ function importDefaults(item) {
   const admin = members().find((m) => m.role === 'admin');
   const base = item.file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
   const r = item.result;
-  // Nom lu sur le document mais absent du foyer : on propose d'ajouter la personne.
-  const newPerson = !r?.ownerId && r?.holderName;
+  // Nom lu mais absent du foyer : document attribué par défaut à l'administrateur, et
+  // proposition « Ajouter au foyer » / « Ne pas en tenir compte ».
+  const unknown = !r?.ownerId && r?.holderName;
   item.fields = {
     type: r?.type ?? 'autre',
-    ownerId: r?.ownerId ?? (newPerson ? NEW_PERSON : admin?.id),
-    newName: newPerson ? r.holderName : '',
+    ownerId: r?.ownerId ?? admin?.id,
+    newName: unknown ? r.holderName : '',
     newRelation: '',
+    proposal: unknown ? 'ask' : '',
     number: r?.number ?? '',
     issuer: r?.issuer ?? '',
     issueDate: r?.issueDate ?? '',
@@ -1272,6 +1291,7 @@ function importCard(item, i) {
       ready
         ? `<div class="imp-fields">
       <label>Type<select data-f="type">${typeOptions(f.type)}</select></label>
+      ${f.proposal === 'ask' ? personProposal(f.newName, 'data-imp-person') : ''}
       <div class="imp-person">${personField('data-f', f)}</div>
       ${
         isHealth(f.type)
@@ -1284,7 +1304,7 @@ function importCard(item, i) {
       <label class="imp-wide">Intitulé<input data-f="title" value="${esc(f.title)}" maxlength="80" placeholder="Facultatif"></label>
     </div>
     ${item.result?.futureModule ? `<p class="hint">Ressemble à : ${esc(item.result.titleHint)}. L’espace « ${esc(item.result.futureModule)} » arrive bientôt ; rangé dans « Autre document » en attendant.</p>` : ''}
-    ${item.result?.holderName && !item.result.ownerId ? `<p class="hint">Nom lu sur le document : ${esc(item.result.holderName)}. Vérifiez-le et choisissez le lien de parenté.</p>` : ''}`
+`
         : ''
     }
   </article>`;
@@ -1424,6 +1444,16 @@ function viewImport(params) {
   document.getElementById('imp-vis').addEventListener('change', (e) => (importer.visibility = e.target.value));
 
   list.addEventListener('click', (e) => {
+    const act = e.target.closest('[data-imp-person]');
+    if (act) {
+      const item = importer.items[Number(act.closest('.imp-card').dataset.i)];
+      if (!item?.fields) return;
+      item.fields.proposal = '';
+      if (act.dataset.impPerson === 'add') item.fields.ownerId = NEW_PERSON;
+      updateCard(item);
+      if (act.dataset.impPerson === 'add') document.querySelector(`#imp-${item.id} [data-f="newRelation"]`)?.focus();
+      return;
+    }
     const rm = e.target.closest('[data-imp-remove]');
     if (!rm) return;
     importer.items = importer.items.filter((x) => x.id !== rm.dataset.impRemove);
@@ -1437,6 +1467,7 @@ function viewImport(params) {
     if (!item?.fields) return;
     item.fields[field] = e.target.value;
     // Le type peut changer d'espace (champs différents) ; « Nouvelle personne » affiche ses champs.
+    if (field === 'ownerId') item.fields.proposal = '';
     if (field === 'type' || field === 'ownerId') updateCard(item);
   });
   list.addEventListener('input', (e) => {

@@ -452,6 +452,12 @@ input.autofilled, select.autofilled { background: var(--gold-soft); border-color
 .imp-fields input, .imp-fields select { min-height: 40px; padding: 0.4rem 0.55rem; font-size: 0.9rem; }
 .imp-card .hint { margin: 0.6rem 0 0; }
 .imp-person { display: contents; }
+/* Proposition : ajouter au foyer la personne lue sur le document, ou l'ignorer */
+.person-suggest { grid-column: 1 / -1; padding: 0.7rem 0.8rem; border-radius: 12px; background: var(--gold-soft); border: 1px solid color-mix(in srgb, var(--gold) 55%, transparent); margin: 0.2rem 0; }
+.person-suggest p { display: flex; gap: 0.5rem; align-items: flex-start; margin: 0 0 0.6rem; font-size: 0.9rem; color: var(--text); }
+.person-suggest p svg { width: 20px; height: 20px; flex-shrink: 0; color: var(--gold); }
+.person-suggest.decided p { margin: 0; }
+.person-suggest-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .imp-wide { grid-column: 1 / -1; }
 /* Nouvelle personne : nom + lien de parenté, ajoutée au foyer à l'enregistrement */
 .new-person { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 0.55rem 0.65rem; padding: 0.7rem; border-radius: 12px; background: var(--gold-soft); border: 1px dashed var(--gold); }

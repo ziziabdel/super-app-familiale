@@ -88,25 +88,38 @@ async function shoot(browser, html, size, turn = 0) {
     step(`2 photos analysées (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
 
     assert.equal(await val('IMG_2041', 'type'), 'ordonnance');
-    assert.equal(await val('IMG_2041', 'ownerId'), '__new');
-    assert.equal(await val('IMG_2041', 'newName'), 'Zizi Mohamed');
+    assert.match(await card('IMG_2041').locator('.person-suggest').innerText(), /Zizi Mohamed, lu sur le document, n’est pas dans votre foyer/);
+    assert.equal(await card('IMG_2041').locator('[data-f="ownerId"] option:checked').innerText(), 'Karim');
     assert.equal(await val('IMG_2041', 'issuer'), 'Dr Claire Martin');
     assert.equal(await val('IMG_2041', 'issueDate'), '2025-03-14');
     assert.equal(await val('IMG_2041', 'title'), 'Ordonnance – Dr Claire Martin');
     step('ordonnance de travers : type, patient, médecin, date et intitulé lus');
 
     assert.equal(await val('IMG_2042', 'type'), 'analyses');
-    assert.equal(await val('IMG_2042', 'newName'), 'Zizi Khadija');
+    assert.match(await card('IMG_2042').locator('.person-suggest').innerText(), /Zizi Khadija/);
     assert.equal(await val('IMG_2042', 'issueDate'), '2025-02-03');
     step('analyses photographiées de côté : redressées, type, patiente et date lus');
     await page.screenshot({ path: path.join(SHOTS, '50-sante-import.png'), fullPage: true });
 
+    // Personne absente du foyer : « Ajouter au foyer » ou « Ne pas en tenir compte ».
+    await card('IMG_2041').getByRole('button', { name: 'Ajouter au foyer' }).click();
+    assert.equal(await val('IMG_2041', 'ownerId'), '__new');
+    assert.equal(await val('IMG_2041', 'newName'), 'Zizi Mohamed');
+    await card('IMG_2042').getByRole('button', { name: 'Ne pas en tenir compte' }).click();
+    assert.equal(await card('IMG_2042').locator('.person-suggest').count(), 0);
+    assert.equal(await card('IMG_2042').locator('[data-f="ownerId"] option:checked').innerText(), 'Karim');
+    await page.screenshot({ path: path.join(SHOTS, '53-sante-ajouter-ou-ignorer.png'), fullPage: true });
+    step('proposition : ajouter Mohamed au foyer, ignorer le nom de Khadija');
+
     // Lien de parenté obligatoire pour une nouvelle personne.
-    await card('IMG_2041').locator('[data-f="newRelation"]').selectOption('pere');
     await page.getByRole('button', { name: /Valider et enregistrer 2 documents/ }).click();
-    await page.getByText(/IMG_2042.jpg » : indiquez le nom et le lien de parenté/).waitFor();
+    await page.getByText(/IMG_2041.jpg » : indiquez le nom et le lien de parenté/).waitFor();
+    await card('IMG_2041').locator('[data-f="newRelation"]').selectOption('pere');
+    // Changement d'avis par la liste : le nom lu reste pré-rempli.
+    await card('IMG_2042').locator('[data-f="ownerId"]').selectOption('__new');
+    assert.equal(await val('IMG_2042', 'newName'), 'Zizi Khadija');
     await card('IMG_2042').locator('[data-f="newRelation"]').selectOption('mere');
-    step('lien de parenté demandé avant l’enregistrement');
+    step('lien de parenté demandé ; changement d’avis possible par la liste');
 
     await page.getByRole('button', { name: /Valider et enregistrer 2 documents/ }).click();
     await page.getByRole('heading', { name: 'Santé', exact: true }).waitFor({ timeout: 30000 });
