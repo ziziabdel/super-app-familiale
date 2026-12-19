@@ -16,7 +16,7 @@ async function createVault(page) {
   await page.getByRole('link', { name: 'Créer un nouveau coffre' }).click();
   await page.getByLabel('Nom du foyer').fill('Famille Test');
   await page.getByLabel('Votre prénom').fill('Karim');
-  await page.getByLabel('Mot de passe maître').fill(PW);
+  await page.locator('input[name="pw"]').fill(PW);
   await page.getByLabel('Confirmez le mot de passe').fill(PW);
   await page.getByRole('button', { name: 'Créer le coffre' }).click();
   await page.getByLabel("J'ai noté ma clé de secours en lieu sûr").check({ timeout: 20000 });
@@ -82,7 +82,7 @@ async function createVault(page) {
 
     // Les fichiers sont toujours là après verrouillage et réouverture.
     await page.getByRole('button', { name: 'Verrouiller le coffre' }).click();
-    await page.getByLabel('Mot de passe maître').fill(PW);
+    await page.locator('input[name="pw"]').fill(PW);
     await page.getByRole('button', { name: 'Déverrouiller' }).click();
     await page.getByRole('heading', { name: 'Accueil', exact: true }).waitFor({ timeout: 20000 });
     await page.goto(`${BASE}#/module/identite`);

@@ -76,7 +76,7 @@ async function photo(browser, file, html, size = { width: 900, height: 1200 }) {
     await page.getByRole('link', { name: 'Créer un nouveau coffre' }).click();
     await page.getByLabel('Nom du foyer').fill('Famille Martin');
     await page.getByLabel('Votre prénom').fill('Karim');
-    await page.getByLabel('Mot de passe maître').fill(PW);
+    await page.locator('input[name="pw"]').fill(PW);
     await page.getByLabel('Confirmez le mot de passe').fill(PW);
     await page.getByRole('button', { name: 'Créer le coffre' }).click();
     await page.getByLabel("J'ai noté ma clé de secours en lieu sûr").check({ timeout: 20000 });

@@ -116,6 +116,7 @@ const ICON = {
   users: svg('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14a5.5 5.5 0 0 1 3.5 6"/>'),
   settings: svg('<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/>'),
   lock: svg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'),
+  trash: svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>'),
   eye: svg('<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'),
   eyeOff: svg('<path d="M3 3l18 18"/><path d="M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4.1M6.6 6.6A17 17 0 0 0 2 12s3.6 7 10 7a9.6 9.6 0 0 0 4.4-1.1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>'),
   plus: svg('<path d="M12 5v14M5 12h14"/>'),
@@ -356,7 +357,7 @@ function viewSetup() {
     <form id="setup-form" class="form">
       <label>Nom du foyer<input name="household" required maxlength="60" placeholder="Famille Martin" autocomplete="off"></label>
       <label>Votre prénom<input name="name" required maxlength="40" autocomplete="given-name"></label>
-      <label>Mot de passe maître<input name="pw" type="password" required minlength="${C.MIN_PASSWORD_LENGTH}" autocomplete="new-password"></label>
+      <label>Mot de passe<input name="pw" type="password" required minlength="${C.MIN_PASSWORD_LENGTH}" autocomplete="new-password"></label>
       <label>Confirmez le mot de passe<input name="pw2" type="password" required autocomplete="new-password"></label>
       <p class="hint">Au moins ${C.MIN_PASSWORD_LENGTH} caractères. Une phrase facile à retenir est idéale : « Ma-fille-adore-les-crêpes-2026 ».</p>
       <button class="btn primary" type="submit">Créer le coffre</button>
@@ -420,10 +421,11 @@ function viewUnlock() {
     <div class="logo">${ICON.lock}</div>
     <h1>Coffre verrouillé</h1>
     <form id="unlock-form" class="form">
-      <label>Mot de passe maître<input name="pw" type="password" required autocomplete="current-password" autofocus></label>
+      <label>Mot de passe<input name="pw" type="password" required autocomplete="current-password" autofocus></label>
       <button class="btn primary" type="submit">Déverrouiller</button>
     </form>
     <p><a href="#/recover">Mot de passe oublié ? Utiliser la clé de secours</a></p>
+    <p class="reset-link"><a href="#/effacer">Effacer ce coffre et recommencer</a></p>
   `);
   const form = document.getElementById('unlock-form');
   form.addEventListener('submit', async (e) => {
@@ -437,6 +439,37 @@ function viewUnlock() {
       state.dek = null;
       setBusy(btn, false);
       toast('Mot de passe incorrect.', 'error');
+    }
+  });
+}
+
+// Effacer le coffre de cet appareil pour repartir de zéro (mot de passe perdu, essai…).
+function viewWipe() {
+  bare(`
+    <a class="back-link" href="#/">${ICON.back}<span>Retour</span></a>
+    <div class="logo danger-logo">${ICON.trash}</div>
+    <h1>Effacer ce coffre ?</h1>
+    <p>Tous les documents, photos et membres enregistrés dans ce coffre, sur cet appareil, seront <strong>supprimés définitivement</strong>. Personne ne pourra les récupérer.</p>
+    <p class="muted">Une sauvegarde téléchargée auparavant reste utilisable, avec le mot de passe de l'époque.</p>
+    <form id="wipe-form" class="form">
+      <label class="check"><input type="checkbox" name="ok" required><span>J'ai compris : tout le contenu de ce coffre sera perdu.</span></label>
+      <button class="btn danger" type="submit">Effacer définitivement</button>
+    </form>
+  `);
+  const form = document.getElementById('wipe-form');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = form.querySelector('button');
+    setBusy(btn, true, 'Effacement…');
+    try {
+      await S.clearAll();
+      state.header = null;
+      state.dek = null;
+      toast('Coffre effacé. Vous pouvez en créer un nouveau.');
+      go('#/');
+    } catch (err) {
+      setBusy(btn, false);
+      toast(`Effacement impossible : ${err.message}`, 'error');
     }
   });
 }
@@ -1117,7 +1150,7 @@ function viewSettings() {
     </section>
 
     <form id="password-form" class="form card">
-      <h2>Changer le mot de passe maître</h2>
+      <h2>Changer le mot de passe</h2>
       <label>Mot de passe actuel<input name="old" type="password" required autocomplete="current-password"></label>
       <label>Nouveau mot de passe<input name="pw" type="password" required minlength="${C.MIN_PASSWORD_LENGTH}" autocomplete="new-password"></label>
       <label>Confirmez<input name="pw2" type="password" required autocomplete="new-password"></label>
@@ -1563,7 +1596,7 @@ async function render() {
   const hash = location.hash || '#/';
   if (!state.header) return hash === '#/creer' ? viewSetup() : hash === '#/existant' ? viewExisting() : viewWelcome();
   if (state.pendingRecoveryKey && state.dek) return viewRecoveryKey();
-  if (!state.dek) return hash === '#/recover' ? viewRecover() : viewUnlock();
+  if (!state.dek) return hash === '#/recover' ? viewRecover() : hash === '#/effacer' ? viewWipe() : viewUnlock();
   if (!state.settings) {
     // Coffre déverrouillé mais données encore en cours de déchiffrement.
     app.innerHTML = '<p class="loading">Ouverture du coffre…</p>';

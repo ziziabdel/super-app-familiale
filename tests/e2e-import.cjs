@@ -96,7 +96,7 @@ const passportHTML = (m) => `<body style="margin:0;height:100vh;background:#2a20
     await page.getByRole('link', { name: 'Créer un nouveau coffre' }).click();
     await page.getByLabel('Nom du foyer').fill('Famille Benali');
     await page.getByLabel('Votre prénom').fill('Karim');
-    await page.getByLabel('Mot de passe maître').fill(PW);
+    await page.locator('input[name="pw"]').fill(PW);
     await page.getByLabel('Confirmez le mot de passe').fill(PW);
     await page.getByRole('button', { name: 'Créer le coffre' }).click();
     await page.getByLabel("J'ai noté ma clé de secours en lieu sûr").check({ timeout: 20000 });
@@ -166,6 +166,29 @@ const passportHTML = (m) => `<body style="margin:0;height:100vh;background:#2a20
     assert.match(await page.locator('.detail').innerText(), /PERMIS-123/);
     await page.locator('.file-thumb img').waitFor({ timeout: 15000 });
     step('4 documents chiffrés et enregistrés, correction conservée, fichier joint');
+
+    // Écran verrouillé → « Effacer ce coffre et recommencer » → retour à l'accueil de bienvenue.
+    await page.getByRole('button', { name: 'Verrouiller le coffre' }).click();
+    await page.getByRole('link', { name: 'Effacer ce coffre et recommencer' }).click();
+    await page.getByRole('heading', { name: 'Effacer ce coffre ?' }).waitFor();
+    await page.screenshot({ path: path.join(SHOTS, '43-effacer-coffre.png') });
+    await page.getByRole('button', { name: 'Effacer définitivement' }).click();
+    assert.ok(await page.getByRole('heading', { name: 'Effacer ce coffre ?' }).isVisible(), 'case à cocher obligatoire');
+    await page.getByLabel(/J'ai compris/).check();
+    await page.getByRole('button', { name: 'Effacer définitivement' }).click();
+    await page.getByRole('link', { name: 'Créer un nouveau coffre' }).waitFor({ timeout: 15000 });
+    const left = await page.evaluate(() => new Promise((res) => {
+      const r = indexedDB.open('super-app-familiale');
+      r.onsuccess = () => {
+        const db = r.result;
+        const names = [...db.objectStoreNames];
+        const tx = db.transaction(names, 'readonly');
+        Promise.all(names.map((n) => new Promise((ok) => { const q = tx.objectStore(n).count(); q.onsuccess = () => ok(q.result); }))).then((c) => res(c.reduce((a, b) => a + b, 0)));
+      };
+      r.onerror = () => res(-1);
+    }));
+    assert.equal(left, 0, 'stockage non vidé');
+    step('coffre effacé depuis l’écran verrouillé (case à cocher obligatoire), stockage vide');
 
     assert.deepEqual(errors, [], `erreurs JavaScript : ${errors.join(' | ')}`);
     step('aucune erreur JavaScript');

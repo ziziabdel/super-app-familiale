@@ -36,7 +36,7 @@ function isoIn(days) {
     await page.getByRole('link', { name: 'Créer un nouveau coffre' }).click();
     await page.getByLabel('Nom du foyer').fill('Famille Test');
     await page.getByLabel('Votre prénom').fill('Karim');
-    await page.getByLabel('Mot de passe maître').fill(PW);
+    await page.locator('input[name="pw"]').fill(PW);
     await page.getByLabel('Confirmez le mot de passe').fill(PW);
     await shot('01-creation');
     await page.getByRole('button', { name: 'Créer le coffre' }).click();
@@ -105,11 +105,11 @@ function isoIn(days) {
     // 7. Verrouillage / déverrouillage
     await page.getByRole('button', { name: 'Verrouiller le coffre' }).click();
     await page.getByRole('heading', { name: 'Coffre verrouillé' }).waitFor();
-    await page.getByLabel('Mot de passe maître').fill('mauvais-mot-de-passe');
+    await page.locator('input[name="pw"]').fill('mauvais-mot-de-passe');
     await page.getByRole('button', { name: 'Déverrouiller' }).click();
     await page.getByText('Mot de passe incorrect.').waitFor({ timeout: 20000 });
     // Bouton « œil » : le mot de passe tapé devient lisible, puis de nouveau masqué.
-    const pwField = page.getByLabel('Mot de passe maître');
+    const pwField = page.locator('input[name="pw"]');
     assert.equal(await pwField.getAttribute('type'), 'password');
     await page.getByRole('button', { name: 'Afficher le mot de passe' }).click();
     assert.equal(await pwField.getAttribute('type'), 'text');
@@ -158,7 +158,7 @@ function isoIn(days) {
     await page2.getByRole('link', { name: "J'ai déjà un coffre" }).click();
     await page2.locator('#restore-file').setInputFiles(file);
     await page2.getByRole('heading', { name: 'Coffre verrouillé' }).waitFor();
-    await page2.getByLabel('Mot de passe maître').fill(PW);
+    await page2.locator('input[name="pw"]').fill(PW);
     await page2.getByRole('button', { name: 'Déverrouiller' }).click();
     await page2.getByRole('heading', { name: 'Accueil', exact: true }).waitFor({ timeout: 20000 });
     await page2.goto(`${BASE}#/module/identite`);

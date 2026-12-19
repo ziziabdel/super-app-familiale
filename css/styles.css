@@ -328,6 +328,9 @@ input:focus, select:focus, textarea:focus {
   outline: none; border-color: var(--primary);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 22%, transparent);
 }
+.reset-link { margin-top: 1.4rem; font-size: 0.88rem; }
+.reset-link a { color: var(--muted); }
+.logo.danger-logo { background: var(--bad); color: var(--bg); box-shadow: var(--shadow-lg); }
 .pw-wrap { position: relative; display: block; }
 .pw-wrap input { padding-right: 3.2rem; }
 .pw-toggle {
