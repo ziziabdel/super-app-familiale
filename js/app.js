@@ -252,8 +252,38 @@ function bare(content) {
 
 // ---------- Écrans verrouillés ----------
 
+function viewWelcome() {
+  bare(`
+    <div class="logo">${ICON.shield}</div>
+    <h1>Bienvenue dans votre coffre familial</h1>
+    <p class="muted">Papiers, échéances et documents de toute la famille, chiffrés et protégés.</p>
+    <div class="welcome-choices">
+      <a class="btn primary big" href="#/creer">Créer un nouveau coffre</a>
+      <a class="btn big" href="#/existant">J'ai déjà un coffre</a>
+    </div>
+  `);
+}
+
+function viewExisting() {
+  bare(`
+    <a class="back-link" href="#/">${ICON.back}<span>Retour</span></a>
+    <h1>Retrouver mon coffre</h1>
+    <p class="muted">Pour l'instant, votre coffre est enregistré uniquement là où vous l'avez créé. Sur iPhone, <strong>Safari, Chrome et l'app installée sur l'écran d'accueil ne partagent pas leurs données</strong> : c'est pour cela que votre coffre n'apparaît pas ici.</p>
+    <ol class="steps">
+      <li>Ouvrez le coffre là où vous l'avez créé (par exemple dans Chrome) et déverrouillez-le.</li>
+      <li>Allez dans <strong>Réglages</strong>, puis <strong>Télécharger une sauvegarde</strong>. Le fichier est enregistré dans l'app Fichiers.</li>
+      <li>Revenez ici et importez ce fichier. Il vous faudra ensuite le mot de passe du coffre.</li>
+    </ol>
+    <label class="btn primary big file-btn">${ICON.plus}<span>Importer ma sauvegarde</span>
+      <input type="file" id="restore-file" accept="application/json,.json"></label>
+    <p class="soon-note">${ICON.sparkle}<span>Bientôt : un compte avec votre numéro de téléphone, pour retrouver vos documents sur tous vos appareils sans manipulation.</span></p>
+  `);
+  document.getElementById('restore-file').addEventListener('change', (e) => importBackup(e.target.files[0]));
+}
+
 function viewSetup() {
   bare(`
+    <a class="back-link" href="#/">${ICON.back}<span>Retour</span></a>
     <div class="logo">${ICON.shield}</div>
     <h1>Créer le coffre de votre foyer</h1>
     <p class="muted">Vos documents sont chiffrés sur cet appareil. Sans votre mot de passe ni votre clé de secours, personne ne peut les lire, pas même nous.</p>
@@ -265,11 +295,6 @@ function viewSetup() {
       <p class="hint">Au moins ${C.MIN_PASSWORD_LENGTH} caractères. Une phrase facile à retenir est idéale : « Ma-fille-adore-les-crêpes-2026 ».</p>
       <button class="btn primary" type="submit">Créer le coffre</button>
     </form>
-    <details class="restore">
-      <summary>Vous avez déjà une sauvegarde ?</summary>
-      <p class="muted">Restaurez-la sur cet appareil. Il vous faudra ensuite le mot de passe du coffre.</p>
-      <input type="file" id="restore-file" accept="application/json,.json">
-    </details>
   `);
   const form = document.getElementById('setup-form');
   form.addEventListener('submit', async (e) => {
@@ -300,7 +325,6 @@ function viewSetup() {
       toast(err.message || 'Impossible de créer le coffre.', 'error');
     }
   });
-  document.getElementById('restore-file').addEventListener('change', (e) => importBackup(e.target.files[0]));
 }
 
 function viewRecoveryKey() {
@@ -1054,7 +1078,7 @@ async function render() {
   if (state.header === undefined) state.header = (await S.getHeader()) ?? null;
   window.scrollTo(0, 0);
   const hash = location.hash || '#/';
-  if (!state.header) return viewSetup();
+  if (!state.header) return hash === '#/creer' ? viewSetup() : hash === '#/existant' ? viewExisting() : viewWelcome();
   if (state.pendingRecoveryKey && state.dek) return viewRecoveryKey();
   if (!state.dek) return hash === '#/recover' ? viewRecover() : viewUnlock();
   if (!state.settings) {

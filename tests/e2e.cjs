@@ -33,6 +33,7 @@ function isoIn(days) {
   try {
     // 1. Création du coffre
     await page.goto(BASE);
+    await page.getByRole('link', { name: 'Créer un nouveau coffre' }).click();
     await page.getByLabel('Nom du foyer').fill('Famille Test');
     await page.getByLabel('Votre prénom').fill('Karim');
     await page.getByLabel('Mot de passe maître').fill(PW);
@@ -145,7 +146,7 @@ function isoIn(days) {
     page2.on('dialog', (d) => d.accept());
     page2.on('pageerror', (e) => errors.push(e.message));
     await page2.goto(BASE);
-    await page2.getByText('Vous avez déjà une sauvegarde ?').click();
+    await page2.getByRole('link', { name: "J'ai déjà un coffre" }).click();
     await page2.locator('#restore-file').setInputFiles(file);
     await page2.getByRole('heading', { name: 'Coffre verrouillé' }).waitFor();
     await page2.getByLabel('Mot de passe maître').fill(PW);

@@ -171,6 +171,16 @@ small { color: var(--muted); }
 .restore { margin-top: 1rem; }
 .restore summary { cursor: pointer; color: var(--primary); }
 
+/* ---- Bienvenue ---- */
+.welcome-choices { display: flex; flex-direction: column; gap: 0.7rem; margin-top: 1.25rem; }
+.btn.big { min-height: 54px; font-size: 1.02rem; width: 100%; }
+.back-link { display: inline-flex; align-items: center; gap: 0.2rem; margin: -0.5rem 0 0.9rem -0.35rem; padding: 0.35rem; color: var(--muted); text-decoration: none; font-weight: 550; }
+.back-link svg { width: 20px; height: 20px; }
+.steps { margin: 0 0 1.25rem; padding-left: 1.3rem; display: flex; flex-direction: column; gap: 0.6rem; }
+.steps li::marker { color: var(--gold); font-weight: 700; }
+.soon-note { display: flex; gap: 0.55rem; align-items: flex-start; margin: 1.25rem 0 0; padding: 0.8rem 0.9rem; border-radius: 12px; background: var(--gold-soft); color: var(--text); font-size: 0.88rem; }
+.soon-note svg { flex-shrink: 0; color: var(--gold); width: 18px; height: 18px; margin-top: 0.1rem; }
+
 /* ---- Accueil ---- */
 .hero {
   position: relative; overflow: hidden; isolation: isolate;

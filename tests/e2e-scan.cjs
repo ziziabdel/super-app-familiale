@@ -44,6 +44,7 @@ async function makePhoto(browser, file, { tilt, title }) {
 
   try {
     await page.goto(BASE);
+    await page.getByRole('link', { name: 'Créer un nouveau coffre' }).click();
     await page.getByLabel('Nom du foyer').fill('Famille Test');
     await page.getByLabel('Votre prénom').fill('Karim');
     await page.getByLabel('Mot de passe maître').fill(PW);
