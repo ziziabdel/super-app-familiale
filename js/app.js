@@ -1,0 +1,1019 @@
+import * as C from './crypto.js';
+import * as S from './store.js';
+import { MODULES, ID_TYPES, ROLES, BUILTIN_GROUPS, typeLabel, roleLabel } from './modules.js';
+import { expiryStatus, describeExpiry, formatDateFR, todayISO } from './dates.js';
+
+const app = document.getElementById('app');
+const MAX_FILE_BYTES = 15 * 1024 * 1024;
+const GROUP_IDS = { self: 'g-self', parents: 'g-parents', all: 'g-all' };
+
+const state = {
+  header: undefined, // undefined = pas encore lu ; null = aucun coffre
+  dek: null,
+  settings: null,
+  members: new Map(),
+  groups: new Map(),
+  docs: new Map(),
+  pendingRecoveryKey: null,
+  viewAs: '',
+  lastActivity: Date.now(),
+  urls: [],
+};
+
+// ---------- Outils ----------
+
+const esc = (s) =>
+  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+const uid = () => globalThis.crypto.randomUUID();
+
+const norm = (s) =>
+  String(s ?? '')
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLowerCase();
+
+function go(hash) {
+  if (location.hash === hash) render();
+  else location.hash = hash;
+}
+
+function toast(message, kind = 'info') {
+  const el = document.getElementById('toast');
+  el.textContent = message;
+  el.className = `toast show ${kind}`;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => (el.className = 'toast'), 3500);
+}
+
+function download(filename, data, mime) {
+  const blob = data instanceof Blob ? data : new Blob([data], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+function revokeUrls() {
+  for (const u of state.urls) URL.revokeObjectURL(u);
+  state.urls = [];
+}
+
+function setBusy(button, busy, label) {
+  if (!button) return;
+  if (busy) {
+    button.dataset.label = button.textContent;
+    button.textContent = label;
+    button.disabled = true;
+  } else {
+    button.textContent = button.dataset.label || button.textContent;
+    button.disabled = false;
+  }
+}
+
+const svg = (paths) =>
+  `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+
+const ICON = {
+  home: svg('<path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>'),
+  id: svg('<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="12" r="2.5"/><path d="M14 10h4M14 14h4"/>'),
+  users: svg('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14a5.5 5.5 0 0 1 3.5 6"/>'),
+  settings: svg('<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/>'),
+  lock: svg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'),
+  plus: svg('<path d="M12 5v14M5 12h14"/>'),
+  back: svg('<path d="M15 5l-7 7 7 7"/>'),
+  folder: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
+  file: svg('<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>'),
+  alert: svg('<path d="M12 3 22 21H2z"/><path d="M12 10v4M12 17.5v.5"/>'),
+};
+
+// ---------- Données ----------
+
+function collection(kind) {
+  return { member: state.members, group: state.groups, doc: state.docs }[kind] ?? null;
+}
+
+async function save(obj) {
+  obj.updatedAt = new Date().toISOString();
+  const { iv, ct } = await C.encryptJSON(state.dek, obj);
+  await S.putRecord({ id: obj.id, iv, ct });
+  if (obj.kind === 'settings') state.settings = obj;
+  else collection(obj.kind).set(obj.id, obj);
+}
+
+async function remove(obj) {
+  await S.deleteRecord(obj.id);
+  collection(obj.kind)?.delete(obj.id);
+}
+
+async function loadAll() {
+  state.members.clear();
+  state.groups.clear();
+  state.docs.clear();
+  state.settings = null;
+  for (const rec of await S.allRecords()) {
+    const obj = await C.decryptJSON(state.dek, rec.iv, rec.ct);
+    if (obj.kind === 'settings') state.settings = obj;
+    else collection(obj.kind)?.set(obj.id, obj);
+  }
+}
+
+function lock(message) {
+  state.dek = null;
+  state.settings = null;
+  state.members.clear();
+  state.groups.clear();
+  state.docs.clear();
+  state.viewAs = '';
+  revokeUrls();
+  // replaceState ne déclenche pas « hashchange » : un seul affichage, rien n'est effacé.
+  history.replaceState(null, '', '#/');
+  render();
+  if (message) toast(message);
+}
+
+const members = () => [...state.members.values()].sort((a, b) => (a.role === 'admin' ? -1 : b.role === 'admin' ? 1 : a.name.localeCompare(b.name, 'fr')));
+const groups = () => {
+  const order = [GROUP_IDS.self, GROUP_IDS.parents, GROUP_IDS.all];
+  return [...state.groups.values()].sort((a, b) => {
+    const ia = order.indexOf(a.id);
+    const ib = order.indexOf(b.id);
+    if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    return a.name.localeCompare(b.name, 'fr');
+  });
+};
+const memberName = (id) => state.members.get(id)?.name ?? 'Inconnu';
+const groupName = (id) => state.groups.get(id)?.name ?? 'Moi seul';
+
+function groupMemberIds(group) {
+  if (!group) return [];
+  if (group.builtin === 'all') return [...state.members.keys()];
+  return group.memberIds ?? [];
+}
+
+// Un membre voit un document s'il en est le titulaire ou s'il fait partie du groupe choisi.
+function canSee(doc, memberId) {
+  if (!memberId) return true;
+  if (doc.ownerId === memberId) return true;
+  return groupMemberIds(state.groups.get(doc.visibility)).includes(memberId);
+}
+
+function docTitle(doc) {
+  return doc.title?.trim() || typeLabel(doc.type);
+}
+
+function docStatus(doc) {
+  return expiryStatus(doc.expiryDate, state.settings?.warnDays ?? 90);
+}
+
+function alerts() {
+  return [...state.docs.values()]
+    .map((doc) => ({ doc, st: docStatus(doc) }))
+    .filter(({ st }) => st.level === 'expired' || st.level === 'soon')
+    .sort((a, b) => a.st.days - b.st.days);
+}
+
+function badge(st) {
+  const cls = { expired: 'bad', soon: 'warn', ok: 'good', none: 'muted' }[st.level];
+  return `<span class="badge ${cls}">${esc(describeExpiry(st))}</span>`;
+}
+
+function avatar(member) {
+  const initials = (member?.name ?? '?')
+    .split(/\s+/)
+    .map((p) => p[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+  return `<span class="avatar c${(member?.color ?? 0) % 8}" aria-hidden="true">${esc(initials)}</span>`;
+}
+
+function docCard(doc) {
+  return `<a class="card doc-card" href="#/doc/${esc(doc.id)}">
+    <span class="doc-icon">${ICON.file}</span>
+    <span class="doc-main"><strong>${esc(docTitle(doc))}</strong><small>${esc(memberName(doc.ownerId))} · ${esc(groupName(doc.visibility))}</small></span>
+    ${badge(docStatus(doc))}
+  </a>`;
+}
+
+function searchDocs(query) {
+  const q = norm(query).trim();
+  if (!q) return [];
+  return [...state.docs.values()].filter((doc) =>
+    norm([docTitle(doc), typeLabel(doc.type), doc.number, doc.issuer, doc.notes, memberName(doc.ownerId)].join(' ')).includes(q),
+  );
+}
+
+// ---------- Mise en page ----------
+
+function shell(title, content, { back } = {}) {
+  const route = location.hash || '#/';
+  const nav = [
+    { href: '#/', label: 'Accueil', icon: ICON.home, active: route === '#/' || route === '#' },
+    { href: '#/module/identite', label: 'Papiers', icon: ICON.id, active: route.startsWith('#/module') || route.startsWith('#/doc') },
+    { href: '#/foyer', label: 'Foyer', icon: ICON.users, active: route.startsWith('#/foyer') },
+    { href: '#/reglages', label: 'Réglages', icon: ICON.settings, active: route.startsWith('#/reglages') },
+  ];
+  const links = nav
+    .map((n) => `<a href="${n.href}" class="${n.active ? 'active' : ''}" ${n.active ? 'aria-current="page"' : ''}>${n.icon}<span>${n.label}</span></a>`)
+    .join('');
+  app.innerHTML = `
+  <div class="layout">
+    <nav class="sidenav" aria-label="Navigation principale">
+      <div class="brand">${ICON.folder}<span>${esc(state.settings?.householdName || 'Mon foyer')}</span></div>
+      ${links}
+    </nav>
+    <div class="main">
+      <header class="topbar">
+        ${back ? `<a class="icon-btn" href="${back}" aria-label="Retour">${ICON.back}</a>` : ''}
+        <h1>${esc(title)}</h1>
+        <button class="icon-btn" data-action="lock" aria-label="Verrouiller le coffre" title="Verrouiller">${ICON.lock}</button>
+      </header>
+      <div class="content">${content}</div>
+    </div>
+    <nav class="bottomnav" aria-label="Navigation">${links}</nav>
+  </div>`;
+}
+
+function bare(content) {
+  app.innerHTML = `<div class="bare"><div class="bare-card">${content}</div></div>`;
+}
+
+// ---------- Écrans verrouillés ----------
+
+function viewSetup() {
+  bare(`
+    <div class="logo">${ICON.folder}</div>
+    <h1>Créer le coffre de votre foyer</h1>
+    <p class="muted">Vos documents sont chiffrés sur cet appareil. Sans votre mot de passe ni votre clé de secours, personne ne peut les lire, pas même nous.</p>
+    <form id="setup-form" class="form">
+      <label>Nom du foyer<input name="household" required maxlength="60" placeholder="Famille Martin" autocomplete="off"></label>
+      <label>Votre prénom<input name="name" required maxlength="40" autocomplete="given-name"></label>
+      <label>Mot de passe maître<input name="pw" type="password" required minlength="${C.MIN_PASSWORD_LENGTH}" autocomplete="new-password"></label>
+      <label>Confirmez le mot de passe<input name="pw2" type="password" required autocomplete="new-password"></label>
+      <p class="hint">Au moins ${C.MIN_PASSWORD_LENGTH} caractères. Une phrase facile à retenir est idéale : « Ma-fille-adore-les-crêpes-2026 ».</p>
+      <button class="btn primary" type="submit">Créer le coffre</button>
+    </form>
+    <details class="restore">
+      <summary>Vous avez déjà une sauvegarde ?</summary>
+      <p class="muted">Restaurez-la sur cet appareil. Il vous faudra ensuite le mot de passe du coffre.</p>
+      <input type="file" id="restore-file" accept="application/json,.json">
+    </details>
+  `);
+  const form = document.getElementById('setup-form');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData(form);
+    const pw = f.get('pw');
+    if (pw !== f.get('pw2')) return toast('Les deux mots de passe sont différents.', 'error');
+    const rule = C.checkPasswordRules(pw);
+    if (rule) return toast(rule, 'error');
+    const btn = form.querySelector('button[type=submit]');
+    setBusy(btn, true, 'Création du coffre…');
+    try {
+      const { header, dek, recoveryKey } = await C.createVault(pw);
+      await S.setHeader(header);
+      state.header = header;
+      state.dek = dek;
+      const adminId = uid();
+      await save({ id: 'settings', kind: 'settings', householdName: f.get('household').trim(), autoLockMinutes: 5, warnDays: 90, lastBackupAt: null, lastNotifiedDay: null });
+      await save({ id: adminId, kind: 'member', name: f.get('name').trim(), role: 'admin', color: 0 });
+      await save({ id: GROUP_IDS.self, kind: 'group', builtin: 'self', name: BUILTIN_GROUPS.self, memberIds: [adminId] });
+      await save({ id: GROUP_IDS.parents, kind: 'group', builtin: 'parents', name: BUILTIN_GROUPS.parents, memberIds: [adminId] });
+      await save({ id: GROUP_IDS.all, kind: 'group', builtin: 'all', name: BUILTIN_GROUPS.all, memberIds: [] });
+      if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+      state.pendingRecoveryKey = recoveryKey;
+      go('#/');
+    } catch (err) {
+      setBusy(btn, false);
+      toast(err.message || 'Impossible de créer le coffre.', 'error');
+    }
+  });
+  document.getElementById('restore-file').addEventListener('change', (e) => importBackup(e.target.files[0]));
+}
+
+function viewRecoveryKey() {
+  const key = state.pendingRecoveryKey;
+  bare(`
+    <h1>Votre clé de secours</h1>
+    <p>Si vous oubliez votre mot de passe, cette clé est le <strong>seul moyen</strong> de récupérer vos documents. Elle ne sera plus jamais affichée.</p>
+    <p class="recovery-key" data-testid="recovery-key">${esc(key)}</p>
+    <div class="actions">
+      <button class="btn" data-action="download-kit">Télécharger la clé</button>
+    </div>
+    <p class="hint">Imprimez-la ou recopiez-la, et rangez-la dans un endroit sûr, hors de ce téléphone (avec vos papiers importants, chez un proche de confiance).</p>
+    <label class="check"><input type="checkbox" id="kit-ok"> J'ai noté ma clé de secours en lieu sûr</label>
+    <button class="btn primary" id="kit-continue" disabled>Accéder à mon coffre</button>
+  `);
+  const ok = document.getElementById('kit-ok');
+  const cont = document.getElementById('kit-continue');
+  ok.addEventListener('change', () => (cont.disabled = !ok.checked));
+  cont.addEventListener('click', () => {
+    state.pendingRecoveryKey = null;
+    go('#/');
+  });
+}
+
+function viewUnlock() {
+  bare(`
+    <div class="logo">${ICON.lock}</div>
+    <h1>Coffre verrouillé</h1>
+    <form id="unlock-form" class="form">
+      <label>Mot de passe maître<input name="pw" type="password" required autocomplete="current-password" autofocus></label>
+      <button class="btn primary" type="submit">Déverrouiller</button>
+    </form>
+    <p><a href="#/recover">Mot de passe oublié ? Utiliser la clé de secours</a></p>
+  `);
+  const form = document.getElementById('unlock-form');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = form.querySelector('button');
+    setBusy(btn, true, 'Déverrouillage…');
+    try {
+      state.dek = await C.unlockWithPassword(state.header, new FormData(form).get('pw'));
+      await afterUnlock();
+    } catch {
+      state.dek = null;
+      setBusy(btn, false);
+      toast('Mot de passe incorrect.', 'error');
+    }
+  });
+}
+
+function viewRecover() {
+  bare(`
+    <h1>Récupérer l'accès</h1>
+    <p class="muted">Saisissez votre clé de secours, puis choisissez un nouveau mot de passe.</p>
+    <form id="recover-form" class="form">
+      <label>Clé de secours<input name="key" required autocomplete="off" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"></label>
+      <label>Nouveau mot de passe<input name="pw" type="password" required minlength="${C.MIN_PASSWORD_LENGTH}" autocomplete="new-password"></label>
+      <label>Confirmez<input name="pw2" type="password" required autocomplete="new-password"></label>
+      <button class="btn primary" type="submit">Valider</button>
+    </form>
+    <p><a href="#/">Retour</a></p>
+  `);
+  const form = document.getElementById('recover-form');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData(form);
+    if (!C.isValidRecoveryKeyFormat(f.get('key'))) return toast('Cette clé de secours n’a pas le bon format.', 'error');
+    if (f.get('pw') !== f.get('pw2')) return toast('Les deux mots de passe sont différents.', 'error');
+    const btn = form.querySelector('button');
+    setBusy(btn, true, 'Vérification…');
+    try {
+      const { header, dek } = await C.resetPasswordWithRecovery(state.header, f.get('key'), f.get('pw'));
+      await S.setHeader(header);
+      state.header = header;
+      state.dek = dek;
+      history.replaceState(null, '', '#/');
+      await afterUnlock();
+      toast('Nouveau mot de passe enregistré.', 'success');
+    } catch (err) {
+      setBusy(btn, false);
+      toast(err.message === 'BAD_SECRET' ? 'Clé de secours incorrecte.' : err.message, 'error');
+    }
+  });
+}
+
+async function afterUnlock() {
+  await loadAll();
+  state.lastActivity = Date.now();
+  render();
+  maybeNotify();
+}
+
+// ---------- Écrans du coffre ----------
+
+function viewHome() {
+  const list = alerts();
+  const s = state.settings;
+  const backupDays = s.lastBackupAt ? Math.floor((Date.now() - Date.parse(s.lastBackupAt)) / 86400000) : null;
+  const needBackup = state.docs.size > 0 && (backupDays === null || backupDays > 30);
+  const moduleTiles = MODULES.map((m) => {
+    if (m.enabled) {
+      const count = [...state.docs.values()].filter((d) => d.module === m.id).length;
+      return `<a class="tile" href="#/module/${m.id}">${ICON.id}<strong>${esc(m.name)}</strong><small>${count} document${count > 1 ? 's' : ''}</small></a>`;
+    }
+    return `<div class="tile disabled" aria-disabled="true">${ICON.folder}<strong>${esc(m.name)}</strong><small>Bientôt</small></div>`;
+  }).join('');
+  shell(
+    s.householdName || 'Accueil',
+    `
+    <form class="search" role="search" id="search-form">
+      <label class="sr-only" for="search">Rechercher un document</label>
+      <input id="search" type="search" placeholder="Rechercher : passeport, permis, un prénom…" autocomplete="off">
+    </form>
+    <div id="search-results"></div>
+    ${needBackup ? `<div class="banner warn">${ICON.alert}<span>${backupDays === null ? 'Vous n’avez encore jamais sauvegardé votre coffre.' : `Dernière sauvegarde il y a ${backupDays} jours.`} Vos données ne sont que sur cet appareil.</span><a class="btn small" href="#/reglages">Sauvegarder</a></div>` : ''}
+    <section>
+      <h2>À surveiller</h2>
+      ${list.length ? `<div class="list">${list.map(({ doc }) => docCard(doc)).join('')}</div>` : `<p class="empty">Aucune échéance dans les ${s.warnDays} prochains jours.</p>`}
+    </section>
+    <section>
+      <h2>Modules</h2>
+      <div class="tiles">${moduleTiles}</div>
+    </section>
+    <a class="fab" href="#/doc/new?module=identite" aria-label="Ajouter un document">${ICON.plus}</a>
+  `,
+  );
+  const input = document.getElementById('search');
+  const out = document.getElementById('search-results');
+  document.getElementById('search-form').addEventListener('submit', (e) => e.preventDefault());
+  input.addEventListener('input', () => {
+    const q = input.value;
+    if (!q.trim()) return (out.innerHTML = '');
+    const found = searchDocs(q);
+    out.innerHTML = `<section><h2>Résultats</h2>${found.length ? `<div class="list">${found.map(docCard).join('')}</div>` : '<p class="empty">Aucun document trouvé.</p>'}</section>`;
+  });
+}
+
+function viewModule(moduleId) {
+  const mod = MODULES.find((m) => m.id === moduleId && m.enabled);
+  if (!mod) return go('#/');
+  const docs = [...state.docs.values()].filter((d) => d.module === moduleId);
+  const byOwner = members()
+    .map((m) => ({ m, docs: docs.filter((d) => d.ownerId === m.id).sort((a, b) => docTitle(a).localeCompare(docTitle(b), 'fr')) }))
+    .filter((g) => g.docs.length);
+  shell(
+    mod.name,
+    `
+    <div class="actions"><a class="btn primary" href="#/doc/new?module=${mod.id}">${ICON.plus}<span>Ajouter un document</span></a></div>
+    ${
+      byOwner.length
+        ? byOwner
+            .map(
+              ({ m, docs }) => `<section><h2 class="with-avatar">${avatar(m)}${esc(m.name)}</h2><div class="list">${docs.map(docCard).join('')}</div></section>`,
+            )
+            .join('')
+        : `<div class="empty-state"><p>Aucun document pour l'instant.</p><p class="muted">Commencez par votre carte d'identité ou votre passeport : prenez-le en photo, et l'app vous préviendra avant son expiration.</p></div>`
+    }
+    <a class="fab" href="#/doc/new?module=${mod.id}" aria-label="Ajouter un document">${ICON.plus}</a>
+  `,
+    { back: '#/' },
+  );
+}
+
+function viewDoc(id) {
+  const doc = state.docs.get(id);
+  if (!doc) return go('#/module/identite');
+  const st = docStatus(doc);
+  const row = (label, value) => (value ? `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>` : '');
+  shell(
+    docTitle(doc),
+    `
+    <div class="card detail">
+      <div class="detail-head">${avatar(state.members.get(doc.ownerId))}<div><strong>${esc(memberName(doc.ownerId))}</strong><small>${esc(typeLabel(doc.type))}</small></div>${badge(st)}</div>
+      <dl>
+        ${row('Numéro', doc.number)}
+        ${row('Délivré par', doc.issuer)}
+        ${row('Date de délivrance', formatDateFR(doc.issueDate))}
+        ${row("Date d'expiration", formatDateFR(doc.expiryDate))}
+        ${row('Visible par', groupName(doc.visibility))}
+        ${row('Notes', doc.notes)}
+      </dl>
+    </div>
+    <section>
+      <h2>Fichiers</h2>
+      <div class="files" id="files">${doc.files?.length ? doc.files.map((f) => `<div class="file-slot" data-file="${esc(f.id)}"><span class="muted">Déchiffrement…</span></div>`).join('') : '<p class="empty">Aucun fichier. Ajoutez une photo du document en le modifiant.</p>'}</div>
+    </section>
+    <div class="actions">
+      <a class="btn primary" href="#/doc/${esc(doc.id)}/edit">Modifier</a>
+      <button class="btn danger" data-action="delete-doc" data-id="${esc(doc.id)}">Supprimer</button>
+    </div>
+  `,
+    { back: `#/module/${doc.module}` },
+  );
+  renderFiles(doc);
+}
+
+async function renderFiles(doc) {
+  for (const f of doc.files ?? []) {
+    const slot = app.querySelector(`[data-file="${CSS.escape(f.id)}"]`);
+    if (!slot) continue;
+    try {
+      const rec = await S.getBlob(f.id);
+      const bytes = await C.decryptBytes(state.dek, rec.iv, rec.ct);
+      const url = URL.createObjectURL(new Blob([bytes], { type: f.mime }));
+      state.urls.push(url);
+      const dl = `<a class="btn small" href="${url}" download="${esc(f.name)}">Télécharger</a>`;
+      slot.innerHTML = f.mime.startsWith('image/')
+        ? `<a href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="${esc(f.name)}"></a>${dl}`
+        : `<div class="file-generic">${ICON.file}<span>${esc(f.name)}</span></div>${dl}`;
+    } catch {
+      slot.innerHTML = '<span class="badge bad">Fichier illisible</span>';
+    }
+  }
+}
+
+function viewDocForm(id, params) {
+  const existing = id ? state.docs.get(id) : null;
+  if (id && !existing) return go('#/');
+  const moduleId = existing?.module ?? params.get('module') ?? 'identite';
+  const admin = members().find((m) => m.role === 'admin');
+  const doc = existing ?? { type: 'cni', ownerId: params.get('owner') || admin?.id, visibility: GROUP_IDS.parents, files: [] };
+  const opt = (value, label, selected) => `<option value="${esc(value)}" ${selected ? 'selected' : ''}>${esc(label)}</option>`;
+  shell(
+    existing ? 'Modifier le document' : 'Nouveau document',
+    `
+    <form id="doc-form" class="form card">
+      <label>Type de document<select name="type">${ID_TYPES.map((t) => opt(t.id, t.label, t.id === doc.type)).join('')}</select></label>
+      <label>Titulaire<select name="ownerId">${members().map((m) => opt(m.id, m.name, m.id === doc.ownerId)).join('')}</select></label>
+      <label>Intitulé (facultatif)<input name="title" maxlength="80" value="${esc(doc.title)}" placeholder="Ex. : Passeport de Léa"></label>
+      <label>Numéro<input name="number" maxlength="60" value="${esc(doc.number)}" autocomplete="off"></label>
+      <label>Délivré par<input name="issuer" maxlength="80" value="${esc(doc.issuer)}" placeholder="Ex. : Préfecture du Rhône"></label>
+      <div class="row">
+        <label>Date de délivrance<input name="issueDate" type="date" value="${esc(doc.issueDate)}"></label>
+        <label>Date d'expiration<input name="expiryDate" type="date" value="${esc(doc.expiryDate)}"></label>
+      </div>
+      <label>Visible par<select name="visibility">${groups().map((g) => opt(g.id, g.name, g.id === doc.visibility)).join('')}</select></label>
+      <p class="hint">Le titulaire voit toujours ses propres documents. Gérez les groupes dans l'onglet Foyer.</p>
+      <label>Notes<textarea name="notes" rows="3" maxlength="1000">${esc(doc.notes)}</textarea></label>
+      ${
+        doc.files?.length
+          ? `<fieldset><legend>Fichiers enregistrés</legend>${doc.files
+              .map((f) => `<label class="check"><input type="checkbox" name="removeFile" value="${esc(f.id)}"> Supprimer « ${esc(f.name)} »</label>`)
+              .join('')}</fieldset>`
+          : ''
+      }
+      <label>Ajouter des photos ou des PDF<input name="files" type="file" accept="image/*,application/pdf" multiple></label>
+      <p class="hint">Sur téléphone, vous pouvez prendre la photo directement. Les images sont réduites puis chiffrées avant d'être enregistrées.</p>
+      <div class="actions">
+        <button class="btn primary" type="submit">Enregistrer</button>
+        <a class="btn" href="${existing ? `#/doc/${esc(existing.id)}` : `#/module/${esc(moduleId)}`}">Annuler</a>
+      </div>
+    </form>
+  `,
+    { back: existing ? `#/doc/${existing.id}` : `#/module/${moduleId}` },
+  );
+  const form = document.getElementById('doc-form');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData(form);
+    const btn = form.querySelector('button[type=submit]');
+    const newFiles = f.getAll('files').filter((x) => x && x.size > 0);
+    const tooBig = newFiles.find((x) => x.size > MAX_FILE_BYTES);
+    if (tooBig) return toast(`« ${tooBig.name} » dépasse 15 Mo.`, 'error');
+    setBusy(btn, true, 'Chiffrement…');
+    try {
+      const removeIds = new Set(f.getAll('removeFile'));
+      const kept = (doc.files ?? []).filter((x) => !removeIds.has(x.id));
+      for (const fid of removeIds) await S.deleteBlob(fid);
+      for (const file of newFiles) {
+        const prepared = await prepareFile(file);
+        const fileId = uid();
+        const { iv, ct } = await C.encryptBytes(state.dek, prepared.bytes);
+        await S.putBlob({ id: fileId, iv, ct });
+        kept.push({ id: fileId, name: prepared.name, mime: prepared.mime, size: prepared.bytes.length });
+      }
+      const obj = {
+        ...(existing ?? { id: uid(), kind: 'doc', module: moduleId, createdAt: new Date().toISOString() }),
+        type: f.get('type'),
+        ownerId: f.get('ownerId'),
+        title: f.get('title').trim(),
+        number: f.get('number').trim(),
+        issuer: f.get('issuer').trim(),
+        issueDate: f.get('issueDate') || '',
+        expiryDate: f.get('expiryDate') || '',
+        visibility: f.get('visibility'),
+        notes: f.get('notes').trim(),
+        files: kept,
+      };
+      await save(obj);
+      toast('Document enregistré.', 'success');
+      go(`#/doc/${obj.id}`);
+    } catch (err) {
+      console.error(err);
+      setBusy(btn, false);
+      toast("Impossible d'enregistrer le document.", 'error');
+    }
+  });
+}
+
+async function prepareFile(file) {
+  if (file.type.startsWith('image/') && file.type !== 'image/gif' && typeof createImageBitmap === 'function') {
+    try {
+      const bmp = await createImageBitmap(file);
+      const scale = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(bmp.width * scale);
+      canvas.height = Math.round(bmp.height * scale);
+      canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+      bmp.close?.();
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+      if (blob) {
+        return {
+          bytes: new Uint8Array(await blob.arrayBuffer()),
+          mime: 'image/jpeg',
+          name: `${file.name.replace(/\.[^.]+$/, '') || 'photo'}.jpg`,
+        };
+      }
+    } catch {
+      // image non décodable : on garde le fichier d'origine
+    }
+  }
+  return { bytes: new Uint8Array(await file.arrayBuffer()), mime: file.type || 'application/octet-stream', name: file.name || 'fichier' };
+}
+
+function viewFoyer() {
+  const ms = members();
+  const viewAs = state.viewAs && state.members.has(state.viewAs) ? state.viewAs : '';
+  const visible = viewAs ? [...state.docs.values()].filter((d) => canSee(d, viewAs)) : [];
+  shell(
+    'Foyer',
+    `
+    <section>
+      <div class="section-head"><h2>Membres</h2><a class="btn small" href="#/foyer/membre/new">${ICON.plus}<span>Ajouter</span></a></div>
+      <div class="list">${ms
+        .map(
+          (m) => `<a class="card member-card" href="#/foyer/membre/${esc(m.id)}">${avatar(m)}<span class="doc-main"><strong>${esc(m.name)}</strong><small>${esc(roleLabel(m.role))}</small></span><small class="muted">${[...state.docs.values()].filter((d) => d.ownerId === m.id).length} doc.</small></a>`,
+        )
+        .join('')}</div>
+    </section>
+    <section>
+      <div class="section-head"><h2>Groupes de partage</h2><a class="btn small" href="#/foyer/groupe/new">${ICON.plus}<span>Créer</span></a></div>
+      <p class="muted">Chaque document est visible par un groupe. Exemple : les titres de propriété pour « Parents », pas pour les enfants.</p>
+      <div class="list">${groups()
+        .map(
+          (g) => `<a class="card" href="#/foyer/groupe/${esc(g.id)}"><span class="doc-main"><strong>${esc(g.name)}</strong><small>${g.builtin === 'all' ? 'Tous les membres, automatiquement' : groupMemberIds(g).map(memberName).map(esc).join(', ') || 'Personne'}</small></span></a>`,
+        )
+        .join('')}</div>
+    </section>
+    <section>
+      <h2>Aperçu : que voit chaque membre ?</h2>
+      <label>Voir en tant que<select id="view-as"><option value="">Choisir un membre…</option>${ms
+        .map((m) => `<option value="${esc(m.id)}" ${m.id === viewAs ? 'selected' : ''}>${esc(m.name)}</option>`)
+        .join('')}</select></label>
+      ${
+        viewAs
+          ? `<p class="muted">${esc(memberName(viewAs))} verra ${visible.length} document${visible.length > 1 ? 's' : ''} sur ${state.docs.size} quand le partage entre appareils sera disponible.</p><div class="list">${visible.map(docCard).join('')}</div>`
+          : ''
+      }
+    </section>
+  `,
+  );
+  document.getElementById('view-as').addEventListener('change', (e) => {
+    state.viewAs = e.target.value;
+    render();
+  });
+}
+
+function viewMemberForm(id) {
+  const existing = id ? state.members.get(id) : null;
+  if (id && !existing) return go('#/foyer');
+  const parents = state.groups.get(GROUP_IDS.parents);
+  const inParents = existing ? groupMemberIds(parents).includes(existing.id) : false;
+  const isAdmin = existing?.role === 'admin';
+  const roleOptions = ROLES.filter((r) => (isAdmin ? r.id === 'admin' : r.id !== 'admin'))
+    .map((r) => `<option value="${r.id}" ${r.id === (existing?.role ?? 'adulte') ? 'selected' : ''}>${esc(r.label)}</option>`)
+    .join('');
+  shell(
+    existing ? existing.name : 'Nouveau membre',
+    `
+    <form id="member-form" class="form card">
+      <label>Prénom<input name="name" required maxlength="40" value="${esc(existing?.name)}"></label>
+      <label>Rôle<select name="role" ${isAdmin ? 'disabled' : ''}>${roleOptions}</select></label>
+      ${isAdmin ? '' : `<label class="check"><input type="checkbox" name="parents" ${inParents || !existing ? 'checked' : ''}> Fait partie du groupe « Parents »</label><p class="hint">Décochez pour un enfant : il ne verra pas les documents réservés aux parents.</p>`}
+      <div class="actions">
+        <button class="btn primary" type="submit">Enregistrer</button>
+        ${existing && !isAdmin ? `<button class="btn danger" type="button" data-action="delete-member" data-id="${esc(existing.id)}">Retirer du foyer</button>` : ''}
+      </div>
+    </form>
+  `,
+    { back: '#/foyer' },
+  );
+  const form = document.getElementById('member-form');
+  const roleSel = form.querySelector('select[name=role]');
+  const parentsBox = form.querySelector('input[name=parents]');
+  roleSel.addEventListener('change', () => {
+    if (parentsBox) parentsBox.checked = roleSel.value === 'adulte';
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData(form);
+    const obj = existing
+      ? { ...existing, name: f.get('name').trim(), role: isAdmin ? 'admin' : f.get('role') }
+      : { id: uid(), kind: 'member', name: f.get('name').trim(), role: f.get('role'), color: state.members.size % 8 };
+    await save(obj);
+    if (!isAdmin) {
+      const ids = new Set(parents.memberIds);
+      if (f.get('parents')) ids.add(obj.id);
+      else ids.delete(obj.id);
+      await save({ ...parents, memberIds: [...ids] });
+    }
+    toast('Membre enregistré.', 'success');
+    go('#/foyer');
+  });
+}
+
+function viewGroupForm(id) {
+  const existing = id ? state.groups.get(id) : null;
+  if (id && !existing) return go('#/foyer');
+  if (existing?.builtin === 'all') {
+    shell(
+      existing.name,
+      `<div class="card"><p>Ce groupe contient automatiquement tous les membres du foyer, y compris ceux ajoutés plus tard.</p></div>`,
+      { back: '#/foyer' },
+    );
+    return;
+  }
+  const ids = new Set(existing ? groupMemberIds(existing) : []);
+  const used = existing ? [...state.docs.values()].filter((d) => d.visibility === existing.id).length : 0;
+  shell(
+    existing ? existing.name : 'Nouveau groupe',
+    `
+    <form id="group-form" class="form card">
+      <label>Nom du groupe<input name="name" required maxlength="40" value="${esc(existing?.name)}" ${existing?.builtin ? 'readonly' : ''} placeholder="Ex. : Parents et fils aîné"></label>
+      <fieldset><legend>Membres</legend>${members()
+        .map((m) => `<label class="check"><input type="checkbox" name="member" value="${esc(m.id)}" ${ids.has(m.id) ? 'checked' : ''}> ${esc(m.name)}</label>`)
+        .join('')}</fieldset>
+      <div class="actions">
+        <button class="btn primary" type="submit">Enregistrer</button>
+        ${existing && !existing.builtin ? `<button class="btn danger" type="button" data-action="delete-group" data-id="${esc(existing.id)}" ${used ? 'disabled title="Utilisé par des documents"' : ''}>Supprimer</button>` : ''}
+      </div>
+      ${used ? `<p class="hint">${used} document${used > 1 ? 's' : ''} utilise${used > 1 ? 'nt' : ''} ce groupe.</p>` : ''}
+    </form>
+  `,
+    { back: '#/foyer' },
+  );
+  const form = document.getElementById('group-form');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData(form);
+    const memberIds = f.getAll('member');
+    if (!memberIds.length) return toast('Choisissez au moins un membre.', 'error');
+    const obj = existing ? { ...existing, memberIds, name: existing.builtin ? existing.name : f.get('name').trim() } : { id: uid(), kind: 'group', builtin: null, name: f.get('name').trim(), memberIds };
+    await save(obj);
+    toast('Groupe enregistré.', 'success');
+    go('#/foyer');
+  });
+}
+
+function viewSettings() {
+  const s = state.settings;
+  const notif = 'Notification' in window ? Notification.permission : 'unsupported';
+  const sel = (name, values, current, fmt) =>
+    `<select name="${name}">${values.map((v) => `<option value="${v}" ${v === current ? 'selected' : ''}>${fmt(v)}</option>`).join('')}</select>`;
+  shell(
+    'Réglages',
+    `
+    <form id="settings-form" class="form card">
+      <h2>Général</h2>
+      <label>Nom du foyer<input name="householdName" required maxlength="60" value="${esc(s.householdName)}"></label>
+      <label>Verrouillage automatique après${sel('autoLockMinutes', [1, 5, 15, 30], s.autoLockMinutes, (v) => `${v} minute${v > 1 ? 's' : ''} sans activité`)}</label>
+      <label>Prévenir avant une expiration${sel('warnDays', [30, 60, 90, 180], s.warnDays, (v) => `${v} jours avant`)}</label>
+      <button class="btn primary" type="submit">Enregistrer</button>
+    </form>
+
+    <section class="card">
+      <h2>Rappels</h2>
+      <p class="muted">Les alertes d'expiration apparaissent sur l'accueil. Avec les notifications, l'app vous prévient aussi à l'ouverture, une fois par jour. Les rappels app fermée arriveront avec la version synchronisée.</p>
+      ${
+        notif === 'granted'
+          ? '<p><span class="badge good">Notifications activées</span></p>'
+          : notif === 'unsupported'
+            ? '<p class="hint">Ce navigateur ne gère pas les notifications. Sur iPhone, installez d’abord l’app sur l’écran d’accueil.</p>'
+            : `<button class="btn" data-action="enable-notifications" ${notif === 'denied' ? 'disabled' : ''}>${notif === 'denied' ? 'Notifications refusées dans le navigateur' : 'Activer les notifications'}</button>`
+      }
+    </section>
+
+    <section class="card">
+      <h2>Sauvegarde</h2>
+      <p class="muted">Vos données ne sont que sur cet appareil. Téléchargez une sauvegarde régulièrement et gardez-la ailleurs (clé USB, Google Drive). Elle reste chiffrée : il faut votre mot de passe pour la restaurer.</p>
+      <p>Dernière sauvegarde : <strong>${s.lastBackupAt ? esc(new Date(s.lastBackupAt).toLocaleDateString('fr-FR')) : 'jamais'}</strong></p>
+      <div class="actions">
+        <button class="btn primary" data-action="export">Télécharger une sauvegarde</button>
+        <label class="btn file-btn">Restaurer une sauvegarde<input type="file" id="import-file" accept="application/json,.json"></label>
+      </div>
+    </section>
+
+    <form id="password-form" class="form card">
+      <h2>Changer le mot de passe maître</h2>
+      <label>Mot de passe actuel<input name="old" type="password" required autocomplete="current-password"></label>
+      <label>Nouveau mot de passe<input name="pw" type="password" required minlength="${C.MIN_PASSWORD_LENGTH}" autocomplete="new-password"></label>
+      <label>Confirmez<input name="pw2" type="password" required autocomplete="new-password"></label>
+      <button class="btn" type="submit">Changer le mot de passe</button>
+      <p class="hint">Votre clé de secours reste valable.</p>
+    </form>
+
+    <section class="card">
+      <h2>À propos de cette version</h2>
+      <ul class="muted">
+        <li>Étape 1 du projet : coffre chiffré, foyer et module « Identité et papiers ».</li>
+        <li>Les données restent sur cet appareil ; la synchronisation entre téléphone et PC viendra plus tard.</li>
+        <li>Sur iPhone, ajoutez l’app à l’écran d’accueil : sinon Safari peut effacer les données d’un site non visité pendant 7 jours.</li>
+      </ul>
+    </section>
+
+    <section class="card danger-zone">
+      <h2>Zone dangereuse</h2>
+      <p class="muted">Efface définitivement le coffre de cet appareil. Sans sauvegarde, rien ne pourra être récupéré.</p>
+      <button class="btn danger" data-action="wipe">Effacer le coffre de cet appareil</button>
+    </section>
+  `,
+  );
+  const form = document.getElementById('settings-form');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData(form);
+    await save({ ...s, householdName: f.get('householdName').trim(), autoLockMinutes: Number(f.get('autoLockMinutes')), warnDays: Number(f.get('warnDays')) });
+    toast('Réglages enregistrés.', 'success');
+    render();
+  });
+  const pwForm = document.getElementById('password-form');
+  pwForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData(pwForm);
+    if (f.get('pw') !== f.get('pw2')) return toast('Les deux mots de passe sont différents.', 'error');
+    const btn = pwForm.querySelector('button');
+    setBusy(btn, true, 'Modification…');
+    try {
+      const header = await C.changePassword(state.header, f.get('old'), f.get('pw'));
+      await S.setHeader(header);
+      state.header = header;
+      pwForm.reset();
+      toast('Mot de passe modifié.', 'success');
+    } catch (err) {
+      toast(err.message === 'BAD_SECRET' ? 'Mot de passe actuel incorrect.' : err.message, 'error');
+    }
+    setBusy(btn, false);
+  });
+  document.getElementById('import-file').addEventListener('change', (e) => importBackup(e.target.files[0]));
+}
+
+// ---------- Sauvegarde ----------
+
+async function exportBackup() {
+  const records = await S.allRecords();
+  const blobs = await S.allBlobs();
+  const backup = {
+    format: 'super-app-familiale/backup',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    header: state.header,
+    records: records.map((r) => ({ id: r.id, iv: C.toB64(r.iv), ct: C.toB64(r.ct) })),
+    blobs: blobs.map((b) => ({ id: b.id, iv: C.toB64(b.iv), ct: C.toB64(b.ct) })),
+  };
+  download(`sauvegarde-coffre-${todayISO()}.json`, JSON.stringify(backup), 'application/json');
+  await save({ ...state.settings, lastBackupAt: new Date().toISOString() });
+  toast('Sauvegarde téléchargée. Rangez-la en lieu sûr.', 'success');
+  render();
+}
+
+async function importBackup(file) {
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    if (data.format !== 'super-app-familiale/backup' || !data.header?.password) throw new Error('format');
+    const msg = state.header
+      ? 'Restaurer cette sauvegarde remplacera tout le contenu actuel du coffre sur cet appareil. Continuer ?'
+      : 'Restaurer cette sauvegarde sur cet appareil ?';
+    if (!confirm(msg)) return;
+    await S.replaceAll({
+      header: data.header,
+      records: data.records.map((r) => ({ id: r.id, iv: C.fromB64(r.iv), ct: C.fromB64(r.ct) })),
+      blobs: data.blobs.map((b) => ({ id: b.id, iv: C.fromB64(b.iv), ct: C.fromB64(b.ct) })),
+    });
+    state.header = data.header;
+    lock('Sauvegarde restaurée. Saisissez le mot de passe de ce coffre.');
+  } catch {
+    toast("Ce fichier n'est pas une sauvegarde valide.", 'error');
+  }
+}
+
+// ---------- Notifications ----------
+
+async function maybeNotify() {
+  if (!('Notification' in window) || Notification.permission !== 'granted' || !state.settings) return;
+  const today = todayISO();
+  if (state.settings.lastNotifiedDay === today) return;
+  const list = alerts();
+  if (!list.length) return;
+  const expired = list.filter((a) => a.st.level === 'expired').length;
+  const body = list
+    .slice(0, 3)
+    .map(({ doc, st }) => `${docTitle(doc)} (${memberName(doc.ownerId)}) : ${describeExpiry(st).toLowerCase()}`)
+    .join('\n');
+  const title = expired ? `${expired} document${expired > 1 ? 's' : ''} expiré${expired > 1 ? 's' : ''}` : `${list.length} document${list.length > 1 ? 's' : ''} bientôt expiré${list.length > 1 ? 's' : ''}`;
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (reg) await reg.showNotification(title, { body, icon: 'icons/icon-192.png', tag: 'expirations' });
+    else new Notification(title, { body, icon: 'icons/icon-192.png' });
+    await save({ ...state.settings, lastNotifiedDay: today });
+  } catch {
+    // notifications indisponibles : l'accueil affiche déjà les alertes
+  }
+}
+
+// ---------- Actions globales ----------
+
+document.addEventListener('click', async (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  const { action, id } = el.dataset;
+  if (action === 'lock') return lock('Coffre verrouillé.');
+  if (action === 'download-kit') {
+    const text = `Clé de secours – ${state.settings?.householdName ?? 'Mon foyer'}\n\n${state.pendingRecoveryKey}\n\nCette clé permet de récupérer votre coffre si vous oubliez votre mot de passe.\nGardez-la en lieu sûr, hors de votre téléphone. Ne la partagez avec personne.\n`;
+    return download('cle-de-secours.txt', text, 'text/plain');
+  }
+  if (action === 'export') return exportBackup();
+  if (action === 'enable-notifications') {
+    const res = await Notification.requestPermission();
+    if (res === 'granted') toast('Notifications activées.', 'success');
+    render();
+    return maybeNotify();
+  }
+  if (action === 'delete-doc') {
+    const doc = state.docs.get(id);
+    if (!doc || !confirm(`Supprimer « ${docTitle(doc)} » et ses fichiers ?`)) return;
+    for (const f of doc.files ?? []) await S.deleteBlob(f.id);
+    await remove(doc);
+    toast('Document supprimé.');
+    return go(`#/module/${doc.module}`);
+  }
+  if (action === 'delete-member') {
+    const m = state.members.get(id);
+    if (!m) return;
+    const owned = [...state.docs.values()].filter((d) => d.ownerId === id).length;
+    if (owned) return toast(`${m.name} est titulaire de ${owned} document(s). Supprimez-les ou changez leur titulaire d'abord.`, 'error');
+    if (!confirm(`Retirer ${m.name} du foyer ?`)) return;
+    for (const g of state.groups.values()) {
+      if (g.memberIds?.includes(id)) await save({ ...g, memberIds: g.memberIds.filter((x) => x !== id) });
+    }
+    await remove(m);
+    toast('Membre retiré.');
+    return go('#/foyer');
+  }
+  if (action === 'delete-group') {
+    const g = state.groups.get(id);
+    if (!g || g.builtin || !confirm(`Supprimer le groupe « ${g.name} » ?`)) return;
+    await remove(g);
+    toast('Groupe supprimé.');
+    return go('#/foyer');
+  }
+  if (action === 'wipe') {
+    if (!confirm('Effacer définitivement le coffre de cet appareil ?')) return;
+    if (prompt('Pour confirmer, tapez EFFACER') !== 'EFFACER') return toast('Effacement annulé.');
+    await S.clearAll();
+    state.header = null;
+    lock('Coffre effacé de cet appareil.');
+  }
+});
+
+// ---------- Verrouillage automatique ----------
+
+for (const ev of ['pointerdown', 'keydown', 'touchstart', 'scroll']) {
+  document.addEventListener(ev, () => (state.lastActivity = Date.now()), { passive: true, capture: true });
+}
+
+function checkAutoLock() {
+  if (!state.dek || !state.settings) return;
+  if (Date.now() - state.lastActivity > state.settings.autoLockMinutes * 60000) lock('Coffre verrouillé après inactivité.');
+}
+setInterval(checkAutoLock, 15000);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') checkAutoLock();
+});
+
+// ---------- Routeur ----------
+
+async function render() {
+  revokeUrls();
+  if (state.header === undefined) state.header = (await S.getHeader()) ?? null;
+  window.scrollTo(0, 0);
+  const hash = location.hash || '#/';
+  if (!state.header) return viewSetup();
+  if (state.pendingRecoveryKey && state.dek) return viewRecoveryKey();
+  if (!state.dek) return hash === '#/recover' ? viewRecover() : viewUnlock();
+  if (!state.settings) {
+    // Coffre déverrouillé mais données encore en cours de déchiffrement.
+    app.innerHTML = '<p class="loading">Ouverture du coffre…</p>';
+    return;
+  }
+  const [path, query] = hash.slice(1).split('?');
+  const params = new URLSearchParams(query || '');
+  const p = path.split('/').filter(Boolean);
+  if (p.length === 0) return viewHome();
+  if (p[0] === 'module') return viewModule(p[1]);
+  if (p[0] === 'doc' && p[1] === 'new') return viewDocForm(null, params);
+  if (p[0] === 'doc' && p[2] === 'edit') return viewDocForm(p[1], params);
+  if (p[0] === 'doc') return viewDoc(p[1]);
+  if (p[0] === 'foyer' && p[1] === 'membre') return viewMemberForm(p[2] === 'new' ? null : p[2]);
+  if (p[0] === 'foyer' && p[1] === 'groupe') return viewGroupForm(p[2] === 'new' ? null : p[2]);
+  if (p[0] === 'foyer') return viewFoyer();
+  if (p[0] === 'reglages') return viewSettings();
+  return go('#/');
+}
+
+window.addEventListener('hashchange', render);
+render().catch((err) => {
+  console.error(err);
+  app.innerHTML = '<p class="fatal">Impossible de démarrer l’application sur ce navigateur.</p>';
+});
+
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}

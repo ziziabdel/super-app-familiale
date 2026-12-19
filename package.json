@@ -1,0 +1,11 @@
+{
+  "name": "super-app-familiale",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Coffre-fort numérique familial (PWA chiffrée)",
+  "type": "module",
+  "scripts": {
+    "start": "node tests/serve.mjs 8080",
+    "test": "node --test tests/unit.test.mjs && node tests/e2e.cjs"
+  }
+}

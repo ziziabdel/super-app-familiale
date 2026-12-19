@@ -1,0 +1,74 @@
+# Coffre familial (nom de travail)
+
+Le coffre-fort numérique d'un foyer : papiers, échéances et documents de toute la famille, sur téléphone et sur ordinateur.
+
+Cahier des charges : https://claude.ai/artifact/8nLBpP7kMxvViYj1exTLhm
+
+## Où en est le projet
+
+**Étape 1 (cette version)**
+
+- Coffre chiffré sur l'appareil : mot de passe maître et clé de secours.
+- Verrouillage automatique après quelques minutes sans activité.
+- Foyer : membres (adulte, enfant, personne gérée) et groupes de partage (« Moi seul », « Parents », « Tout le foyer », groupes personnalisés).
+- Aperçu « Voir en tant que » : ce que chaque membre verra.
+- Module « Identité et papiers » : carte d'identité, passeport, permis, titre de séjour, livret de famille, actes, carte Vitale… avec photos ou PDF, numéro, dates et notes.
+- Alertes d'expiration sur l'accueil, et notification à l'ouverture si elle est autorisée.
+- Recherche dans tous les documents, sans tenir compte des accents.
+- Sauvegarde chiffrée téléchargeable et restauration sur un autre appareil.
+- Fonctionne hors ligne et s'installe sur l'écran d'accueil du téléphone (PWA).
+
+**Pas encore fait**
+
+- Synchronisation entre plusieurs appareils et partage réel entre membres : les données restent sur un seul appareil pour l'instant.
+- Rappels quand l'app est fermée (il faudra un serveur).
+- Les 17 autres modules du cahier des charges.
+
+## Sécurité, en bref
+
+- Tout est chiffré sur l'appareil (AES-GCM 256 bits). La clé de données est protégée par le mot de passe maître (PBKDF2-SHA256, 600 000 itérations) et par la clé de secours.
+- Rien n'est envoyé sur internet : l'app ne fait aucun appel réseau.
+- Sans mot de passe ni clé de secours, les données sont **définitivement perdues**. C'est le prix du chiffrement « zéro connaissance ».
+- Cette version n'a pas encore été auditée par un professionnel de la sécurité. Un audit est prévu avant toute ouverture au public.
+
+## Essayer l'application
+
+Sur un ordinateur où Node.js est installé :
+
+```
+node tests/serve.mjs 8080
+```
+
+Puis ouvrir http://localhost:8080 dans le navigateur.
+
+Pour l'utiliser sur un téléphone, l'app doit être hébergée en HTTPS (Netlify, Cloudflare Pages, ou GitHub Pages). Ensuite :
+
+- **iPhone** : ouvrir le lien dans Safari, bouton Partager, puis « Sur l'écran d'accueil ». C'est indispensable : sans cela, Safari peut effacer les données d'un site non visité pendant 7 jours.
+- **Android** : ouvrir le lien dans Chrome, menu, puis « Installer l'application ».
+
+Pensez à télécharger régulièrement une sauvegarde (Réglages, puis Sauvegarde) et à la garder ailleurs que sur le téléphone.
+
+## Tests
+
+```
+node --test tests/unit.test.mjs   # chiffrement et dates
+node tests/e2e.cjs                # parcours complet dans un navigateur (Playwright)
+```
+
+Le test de bout en bout vérifie : création du coffre, clé de secours, ajout d'un membre, ajout d'un document avec photo, alerte d'expiration, recherche, partage par groupe, verrouillage, absence de données en clair, sauvegarde, restauration sur un autre navigateur et récupération avec la clé de secours.
+
+## Organisation du code
+
+| Fichier | Rôle |
+| --- | --- |
+| `index.html` | Page d'entrée |
+| `css/styles.css` | Apparence (téléphone, ordinateur, mode sombre) |
+| `js/app.js` | Écrans et logique de l'application |
+| `js/crypto.js` | Chiffrement, mot de passe, clé de secours |
+| `js/store.js` | Stockage local chiffré (IndexedDB) |
+| `js/dates.js` | Calcul des échéances |
+| `js/modules.js` | Liste des modules et types de documents |
+| `sw.js` | Fonctionnement hors ligne |
+| `manifest.webmanifest`, `icons/` | Installation sur l'écran d'accueil |
+
+Aucune dépendance, aucune étape de compilation : les fichiers sont servis tels quels.
