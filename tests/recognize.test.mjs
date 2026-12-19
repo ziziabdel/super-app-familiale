@@ -199,3 +199,12 @@ test('titulaire : même nom de famille dans le foyer, le prénom départage', ()
   assert.equal(matchMember(fam, { givenNames: 'Zizi' }), null);
   assert.equal(matchMember(fam, { text: 'Madame ZIZI vue en consultation' }), null);
 });
+
+test('santé : spécialité lue dans le texte, ou déduite du type', () => {
+  const cardio = analyzeTexts(['Dr Paul DURAND\nCardiologue\nCOMPTE RENDU DE CONSULTATION\nCher confrère, échographie cardiaque normale.'], family);
+  assert.equal(cardio.specialty, 'cardiologie');
+  const ortho = analyzeTexts(["CHU de Lyon - Service d'orthopédie et traumatologie\nCOMPTE RENDU OPERATOIRE\nPatient : M. ZIZI Mohamed\nIntervention : prothèse de hanche"], family);
+  assert.equal(ortho.specialty, 'orthopedie');
+  const labo = analyzeTexts(['LABORATOIRE DE BIOLOGIE MEDICALE\nHEMOGRAMME\nPlaquettes 250'], family);
+  assert.equal(labo.specialty, 'biologie');
+});

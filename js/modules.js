@@ -51,6 +51,37 @@ export const HEALTH_TYPES = [
   { id: 'sante_autre', label: 'Autre document médical' },
 ];
 
+// Spécialités médicales, pour classer les documents de santé.
+export const SPECIALTIES = [
+  { id: 'generale', label: 'Médecine générale' },
+  { id: 'cardiologie', label: 'Cardiologie' },
+  { id: 'orthopedie', label: 'Orthopédie, traumatologie' },
+  { id: 'rhumatologie', label: 'Rhumatologie' },
+  { id: 'kine', label: 'Kinésithérapie' },
+  { id: 'dentaire', label: 'Dentaire' },
+  { id: 'ophtalmologie', label: 'Ophtalmologie' },
+  { id: 'orl', label: 'ORL' },
+  { id: 'dermatologie', label: 'Dermatologie' },
+  { id: 'pediatrie', label: 'Pédiatrie' },
+  { id: 'gynecologie', label: 'Gynécologie, maternité' },
+  { id: 'neurologie', label: 'Neurologie' },
+  { id: 'pneumologie', label: 'Pneumologie' },
+  { id: 'gastro', label: 'Gastro-entérologie' },
+  { id: 'endocrinologie', label: 'Endocrinologie, diabète' },
+  { id: 'urologie', label: 'Urologie' },
+  { id: 'nephrologie', label: 'Néphrologie' },
+  { id: 'oncologie', label: 'Oncologie' },
+  { id: 'psy', label: 'Psychiatrie, psychologie' },
+  { id: 'radiologie', label: 'Radiologie, imagerie' },
+  { id: 'biologie', label: 'Analyses, biologie' },
+  { id: 'urgences', label: 'Urgences' },
+  { id: 'autre', label: 'Autre spécialité' },
+];
+
+export function specialtyLabel(id) {
+  return SPECIALTIES.find((x) => x.id === id)?.label ?? '';
+}
+
 export const TYPES_BY_MODULE = { identite: ID_TYPES, sante: HEALTH_TYPES };
 
 export function moduleOfType(type) {

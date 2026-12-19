@@ -385,6 +385,42 @@ export function healthType(idx) {
   return null;
 }
 
+// Spécialité : mots du texte (« cardiologue », « service d'orthopédie »…), sinon d'après le type.
+const SPECIALTY_RULES = [
+  ['cardiologie', /CARDIO/g],
+  ['orthopedie', /ORTHOPED|TRAUMATOLOG/g],
+  ['rhumatologie', /RHUMATO/g],
+  ['kine', /KINESITHERAP|MASSEUR/g],
+  ['dentaire', /DENTAIRE|DENTISTE|STOMATOLOG|ORTHODONT/g],
+  ['ophtalmologie', /OPHTALMO/g],
+  ['orl', /\bORL\b|OTO.?RHINO/g],
+  ['dermatologie', /DERMATO/g],
+  ['pediatrie', /PEDIATR/g],
+  ['gynecologie', /GYNECO|OBSTETRI|MATERNITE|SAGE.?FEMME/g],
+  ['neurologie', /NEUROLOG/g],
+  ['pneumologie', /PNEUMO/g],
+  ['gastro', /GASTRO|HEPATO|ENTEROLOG/g],
+  ['endocrinologie', /ENDOCRINO|DIABETO/g],
+  ['urologie', /UROLOG/g],
+  ['nephrologie', /NEPHROLOG|DIALYSE/g],
+  ['oncologie', /ONCOLOG|CANCERO|CHIMIOTHERAP/g],
+  ['psy', /PSYCHIATR|PSYCHOLOG/g],
+  ['urgences', /\bURGENCES\b/g],
+  ['generale', /MEDECINE GENERALE|GENERALISTE/g],
+];
+
+export function specialtyFromText(T, type) {
+  let best = null;
+  for (const [id, re] of SPECIALTY_RULES) {
+    const n = (T.match(re) ?? []).length;
+    if (n && (!best || n > best.n)) best = { id, n };
+  }
+  if (best) return best.id;
+  if (type === 'analyses') return 'biologie';
+  if (type === 'imagerie') return 'radiologie';
+  return '';
+}
+
 // ---------- Personnes, médecin, établissement ----------
 
 const NAME_STOP = new Set(['MEDECINE', 'GENERALE', 'RADIOLOGUE', 'CARDIOLOGUE', 'PEDIATRE', 'GENERALISTE', 'SPECIALISTE', 'NE', 'NEE', 'LE', 'LA', 'AGE', 'AGEE', 'DATE', 'DOSSIER', 'IPP', 'SEXE', 'ANS', 'TEL', 'ADRESSE', 'DOCTEUR', 'DR', 'MONSIEUR', 'MADAME', 'MME', 'MR', 'M', 'MLLE', 'EST', 'A', 'AU', 'POUR', 'PATIENT', 'PATIENTE', 'NOM', 'PRENOM', 'PRENOMS', 'NUMERO', 'N', 'SECU', 'SS', 'INS', 'MEDECIN', 'SERVICE', 'ET', 'QUI', 'VU', 'EN', 'CONSULTATION', 'MERCI', 'CHER', 'CHERE', 'CONFRERE']);
@@ -615,6 +651,7 @@ export function analyzeTexts(texts, members = []) {
       source: 'texte',
       titleHint: who ? `${label} – ${who}` : label,
       issuer: who,
+      specialty: specialtyFromText(T, health.type),
       number: '',
       holderName: holder,
       birthDate,
