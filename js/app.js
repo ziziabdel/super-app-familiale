@@ -2,6 +2,7 @@ import * as C from './crypto.js';
 import * as S from './store.js';
 import { MODULES, ID_TYPES, ROLES, BUILTIN_GROUPS, typeLabel, roleLabel } from './modules.js';
 import { expiryStatus, describeExpiry, formatDateFR, todayISO } from './dates.js';
+import { openScanner } from './scanner.js';
 
 const app = document.getElementById('app');
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
@@ -89,6 +90,7 @@ const ICON = {
   folder: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
   file: svg('<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/>'),
   alert: svg('<path d="M12 3 22 21H2z"/><path d="M12 10v4M12 17.5v.5"/>'),
+  camera: svg('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>'),
 };
 
 // ---------- Données ----------
@@ -502,7 +504,7 @@ async function renderFiles(doc) {
       const dl = `<a class="btn small" href="${url}" download="${esc(f.name)}">Télécharger</a>`;
       slot.innerHTML = f.mime.startsWith('image/')
         ? `<a href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="${esc(f.name)}"></a>${dl}`
-        : `<div class="file-generic">${ICON.file}<span>${esc(f.name)}</span></div>${dl}`;
+        : `<div class="file-generic">${ICON.file}<span>${esc(f.name)}</span></div><div class="file-actions"><a class="btn small" href="${url}" target="_blank" rel="noopener">Ouvrir</a>${dl}</div>`;
     } catch {
       slot.innerHTML = '<span class="badge bad">Fichier illisible</span>';
     }
@@ -539,8 +541,12 @@ function viewDocForm(id, params) {
               .join('')}</fieldset>`
           : ''
       }
-      <label>Ajouter des photos ou des PDF<input name="files" type="file" accept="image/*,application/pdf" multiple></label>
-      <p class="hint">Sur téléphone, vous pouvez prendre la photo directement. Les images sont réduites puis chiffrées avant d'être enregistrées.</p>
+      <div class="scan-zone">
+        <button type="button" class="btn primary" id="scan-btn">${ICON.camera}<span>Scanner le document</span></button>
+        <p class="hint">Bords détectés, page redressée, ombres retirées. Plusieurs pages deviennent un seul PDF.</p>
+        <div id="scan-list" class="scan-list"></div>
+      </div>
+      <label>Ou ajouter des photos ou des PDF existants<input name="files" type="file" accept="image/*,application/pdf" multiple></label>
       <div class="actions">
         <button class="btn primary" type="submit">Enregistrer</button>
         <a class="btn" href="${existing ? `#/doc/${esc(existing.id)}` : `#/module/${esc(moduleId)}`}">Annuler</a>
@@ -550,6 +556,31 @@ function viewDocForm(id, params) {
     { back: existing ? `#/doc/${existing.id}` : `#/module/${moduleId}` },
   );
   const form = document.getElementById('doc-form');
+  const scans = [];
+  const scanList = document.getElementById('scan-list');
+  const renderScans = () => {
+    scanList.innerHTML = scans
+      .map(
+        (s, i) => `<div class="scan-item">${ICON.file}<span><strong>${esc(s.file.name)}</strong><small>${s.pages} page${s.pages > 1 ? 's' : ''} · ${(s.file.size / 1048576).toFixed(1).replace('.', ',')} Mo · sera chiffré à l'enregistrement</small></span><button type="button" class="icon-btn" data-scan-remove="${i}" aria-label="Retirer ce scan">×</button></div>`,
+      )
+      .join('');
+  };
+  scanList.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-scan-remove]');
+    if (!b) return;
+    scans.splice(Number(b.dataset.scanRemove), 1);
+    renderScans();
+  });
+  document.getElementById('scan-btn').addEventListener('click', () =>
+    openScanner({
+      toast,
+      onDone: (scan) => {
+        scans.push(scan);
+        renderScans();
+        toast(`Scan ajouté (${scan.pages} page${scan.pages > 1 ? 's' : ''}). Pensez à enregistrer.`, 'success');
+      },
+    }),
+  );
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = new FormData(form);
@@ -562,8 +593,10 @@ function viewDocForm(id, params) {
       const removeIds = new Set(f.getAll('removeFile'));
       const kept = (doc.files ?? []).filter((x) => !removeIds.has(x.id));
       for (const fid of removeIds) await S.deleteBlob(fid);
-      for (const file of newFiles) {
-        const prepared = await prepareFile(file);
+      const toStore = [];
+      for (const s of scans) toStore.push({ bytes: new Uint8Array(await s.file.arrayBuffer()), mime: s.file.type, name: s.file.name });
+      for (const file of newFiles) toStore.push(await prepareFile(file));
+      for (const prepared of toStore) {
         const fileId = uid();
         const { iv, ct } = await C.encryptBytes(state.dek, prepared.bytes);
         await S.putBlob({ id: fileId, iv, ct });

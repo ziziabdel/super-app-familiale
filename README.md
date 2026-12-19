@@ -13,6 +13,7 @@ Cahier des charges : https://claude.ai/artifact/8nLBpP7kMxvViYj1exTLhm
 - Foyer : membres (adulte, enfant, personne gérée) et groupes de partage (« Moi seul », « Parents », « Tout le foyer », groupes personnalisés).
 - Aperçu « Voir en tant que » : ce que chaque membre verra.
 - Module « Identité et papiers » : carte d'identité, passeport, permis, titre de séjour, livret de famille, actes, carte Vitale… avec photos ou PDF, numéro, dates et notes.
+- Scanner intégré : photo avec l'appareil du téléphone, détection des bords (ajustables du doigt), page redressée, ombres retirées, rendus Document, Gris, Noir et blanc ou Original. Plusieurs pages forment un seul PDF. Tout est fait sur l'appareil, rien n'est envoyé.
 - Alertes d'expiration sur l'accueil, et notification à l'ouverture si elle est autorisée.
 - Recherche dans tous les documents, sans tenir compte des accents.
 - Sauvegarde chiffrée téléchargeable et restauration sur un autre appareil.
@@ -51,8 +52,9 @@ Pensez à télécharger régulièrement une sauvegarde (Réglages, puis Sauvegar
 ## Tests
 
 ```
-node --test tests/unit.test.mjs   # chiffrement et dates
-node tests/e2e.cjs                # parcours complet dans un navigateur (Playwright)
+node --test tests/unit.test.mjs tests/scan.test.mjs   # chiffrement, dates, calculs du scanner
+node tests/e2e.cjs                                    # parcours complet dans un navigateur (Playwright)
+node tests/e2e-scan.cjs                               # scanner : photo de biais → PDF de 2 pages
 ```
 
 Le test de bout en bout vérifie : création du coffre, clé de secours, ajout d'un membre, ajout d'un document avec photo, alerte d'expiration, recherche, partage par groupe, verrouillage, absence de données en clair, sauvegarde, restauration sur un autre navigateur et récupération avec la clé de secours.
@@ -68,6 +70,9 @@ Le test de bout en bout vérifie : création du coffre, clé de secours, ajout d
 | `js/store.js` | Stockage local chiffré (IndexedDB) |
 | `js/dates.js` | Calcul des échéances |
 | `js/modules.js` | Liste des modules et types de documents |
+| `js/scanner.js` | Écrans du scanner |
+| `js/scan.js` | Calculs du scanner : bords, redressement, ombres, PDF |
+| `js/scan-worker.js` | Calculs du scanner en arrière-plan, pour garder l'écran fluide |
 | `sw.js` | Fonctionnement hors ligne |
 | `manifest.webmanifest`, `icons/` | Installation sur l'écran d'accueil |
 
