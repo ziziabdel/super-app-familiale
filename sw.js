@@ -1,7 +1,7 @@
 // Service worker : l'app fonctionne hors ligne. Il ne met en cache que les
 // fichiers de l'application, jamais les données du coffre (qui restent dans IndexedDB).
 
-const CACHE = 'coffre-v8';
+const CACHE = 'coffre-v9';
 const ASSETS = [
   './',
   'index.html',
@@ -25,7 +25,7 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(ASSETS)).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(ASSETS.map((a) => new Request(a, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {
@@ -37,30 +37,46 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Réponse immédiate depuis le cache, puis mise à jour en arrière-plan.
+// Fichiers de l'app (pages, code, styles) : on demande d'abord la dernière version en ligne,
+// pour que chaque mise à jour apparaisse dès l'ouverture ; sans réseau (ou s'il traîne plus
+// de 4 s), on sert la copie gardée sur l'appareil.
+// Bibliothèques lourdes de vendor/ (versions figées) : copie locale d'abord, réseau sinon.
 self.addEventListener('fetch', (event) => {
   const req = event.request;
-  if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
-  event.respondWith(
-    caches.open(CACHE).then(async (cache) => {
-      const cached = await cache.match(req, { ignoreSearch: true });
-      const network = fetch(req)
-        .then((res) => {
-          if (res.ok) cache.put(req, res.clone());
-          return res;
-        })
-        .catch(() => null);
-      if (cached) {
-        event.waitUntil(network);
-        return cached;
-      }
-      const res = await network;
-      if (res) return res;
-      if (req.mode === 'navigate') return cache.match('index.html');
-      return Response.error();
-    }),
-  );
+  const url = new URL(req.url);
+  if (req.method !== 'GET' || url.origin !== self.location.origin) return;
+  const vendor = url.pathname.includes('/vendor/');
+  event.respondWith(vendor ? cacheFirst(req) : networkFirst(req, event));
 });
+
+async function cacheFirst(req) {
+  const cache = await caches.open(CACHE);
+  const cached = await cache.match(req, { ignoreSearch: true });
+  if (cached) return cached;
+  const res = await fetch(req).catch(() => null);
+  if (res?.ok) cache.put(req, res.clone());
+  return res ?? Response.error();
+}
+
+async function networkFirst(req, event) {
+  const cache = await caches.open(CACHE);
+  const network = fetch(req, { cache: 'no-cache' })
+    .then((res) => {
+      if (res.ok) cache.put(req, res.clone());
+      return res;
+    })
+    .catch(() => null);
+  event.waitUntil(network);
+  const timeout = new Promise((resolve) => setTimeout(() => resolve(null), 4000));
+  const res = await Promise.race([network, timeout]);
+  if (res) return res;
+  const cached = await cache.match(req, { ignoreSearch: true });
+  if (cached) return cached;
+  const late = await network;
+  if (late) return late;
+  if (req.mode === 'navigate') return (await cache.match('index.html')) ?? Response.error();
+  return Response.error();
+}
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();

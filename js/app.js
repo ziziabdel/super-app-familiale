@@ -1592,5 +1592,15 @@ render().catch((err) => {
 });
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then((reg) => reg.update()).catch(() => {});
+  // Nouvelle version installée pendant que l'app est ouverte : on recharge tout de suite,
+  // mais seulement si le coffre est verrouillé (rien en cours de saisie).
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController && !state.dek) location.reload();
+  });
+  // Au retour dans l'app (iPhone : elle reste souvent ouverte en arrière-plan), chercher une mise à jour.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') navigator.serviceWorker.getRegistration().then((r) => r?.update()).catch(() => {});
+  });
 }
