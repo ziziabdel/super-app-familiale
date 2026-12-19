@@ -28,7 +28,6 @@ const state = {
   members: new Map(),
   groups: new Map(),
   docs: new Map(),
-  pendingRecoveryKey: null,
   viewAs: '',
   lastActivity: Date.now(),
   urls: [],
@@ -353,13 +352,14 @@ function viewSetup() {
     <a class="back-link" href="#/">${ICON.back}<span>Retour</span></a>
     <div class="logo">${ICON.shield}</div>
     <h1>Créer le coffre de votre foyer</h1>
-    <p class="muted">Vos documents sont chiffrés sur cet appareil. Sans votre mot de passe ni votre clé de secours, personne ne peut les lire, pas même nous.</p>
+    <p class="muted">Vos documents sont chiffrés sur cet appareil : sans votre mot de passe, personne ne peut les lire.</p>
     <form id="setup-form" class="form">
       <label>Nom du foyer<input name="household" required maxlength="60" placeholder="Famille Martin" autocomplete="off"></label>
       <label>Votre prénom<input name="name" required maxlength="40" autocomplete="given-name"></label>
       <label>Mot de passe<input name="pw" type="password" required minlength="${C.MIN_PASSWORD_LENGTH}" autocomplete="new-password"></label>
       <label>Confirmez le mot de passe<input name="pw2" type="password" required autocomplete="new-password"></label>
       <p class="hint">Au moins ${C.MIN_PASSWORD_LENGTH} caractères. Une phrase facile à retenir est idéale : « Ma-fille-adore-les-crêpes-2026 ».</p>
+      <p class="hint warn-hint">Retenez-le bien : pour l'instant, un mot de passe oublié oblige à effacer le coffre et à recommencer. La récupération par e-mail arrive avec les comptes en ligne.</p>
       <button class="btn primary" type="submit">Créer le coffre</button>
     </form>
   `);
@@ -374,7 +374,7 @@ function viewSetup() {
     const btn = form.querySelector('button[type=submit]');
     setBusy(btn, true, 'Création du coffre…');
     try {
-      const { header, dek, recoveryKey } = await C.createVault(pw);
+      const { header, dek } = await C.createVault(pw);
       await S.setHeader(header);
       state.header = header;
       state.dek = dek;
@@ -385,34 +385,11 @@ function viewSetup() {
       await save({ id: GROUP_IDS.parents, kind: 'group', builtin: 'parents', name: BUILTIN_GROUPS.parents, memberIds: [adminId] });
       await save({ id: GROUP_IDS.all, kind: 'group', builtin: 'all', name: BUILTIN_GROUPS.all, memberIds: [] });
       if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
-      state.pendingRecoveryKey = recoveryKey;
       go('#/');
     } catch (err) {
       setBusy(btn, false);
       toast(err.message || 'Impossible de créer le coffre.', 'error');
     }
-  });
-}
-
-function viewRecoveryKey() {
-  const key = state.pendingRecoveryKey;
-  bare(`
-    <h1>Votre clé de secours</h1>
-    <p>Si vous oubliez votre mot de passe, cette clé est le <strong>seul moyen</strong> de récupérer vos documents. Elle ne sera plus jamais affichée.</p>
-    <p class="recovery-key" data-testid="recovery-key">${esc(key)}</p>
-    <div class="actions">
-      <button class="btn" data-action="download-kit">Télécharger la clé</button>
-    </div>
-    <p class="hint">Imprimez-la ou recopiez-la, et rangez-la dans un endroit sûr, hors de ce téléphone (avec vos papiers importants, chez un proche de confiance).</p>
-    <label class="check"><input type="checkbox" id="kit-ok"> J'ai noté ma clé de secours en lieu sûr</label>
-    <button class="btn primary" id="kit-continue" disabled>Accéder à mon coffre</button>
-  `);
-  const ok = document.getElementById('kit-ok');
-  const cont = document.getElementById('kit-continue');
-  ok.addEventListener('change', () => (cont.disabled = !ok.checked));
-  cont.addEventListener('click', () => {
-    state.pendingRecoveryKey = null;
-    go('#/');
   });
 }
 
@@ -424,8 +401,7 @@ function viewUnlock() {
       <label>Mot de passe<input name="pw" type="password" required autocomplete="current-password" autofocus></label>
       <button class="btn primary" type="submit">Déverrouiller</button>
     </form>
-    <p><a href="#/recover">Mot de passe oublié ? Utiliser la clé de secours</a></p>
-    <p class="reset-link"><a href="#/effacer">Effacer ce coffre et recommencer</a></p>
+    <p class="reset-link"><a href="#/effacer">Mot de passe oublié ? Effacer ce coffre et recommencer</a></p>
   `);
   const form = document.getElementById('unlock-form');
   form.addEventListener('submit', async (e) => {
@@ -470,41 +446,6 @@ function viewWipe() {
     } catch (err) {
       setBusy(btn, false);
       toast(`Effacement impossible : ${err.message}`, 'error');
-    }
-  });
-}
-
-function viewRecover() {
-  bare(`
-    <h1>Récupérer l'accès</h1>
-    <p class="muted">Saisissez votre clé de secours, puis choisissez un nouveau mot de passe.</p>
-    <form id="recover-form" class="form">
-      <label>Clé de secours<input name="key" required autocomplete="off" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"></label>
-      <label>Nouveau mot de passe<input name="pw" type="password" required minlength="${C.MIN_PASSWORD_LENGTH}" autocomplete="new-password"></label>
-      <label>Confirmez<input name="pw2" type="password" required autocomplete="new-password"></label>
-      <button class="btn primary" type="submit">Valider</button>
-    </form>
-    <p><a href="#/">Retour</a></p>
-  `);
-  const form = document.getElementById('recover-form');
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const f = new FormData(form);
-    if (!C.isValidRecoveryKeyFormat(f.get('key'))) return toast('Cette clé de secours n’a pas le bon format.', 'error');
-    if (f.get('pw') !== f.get('pw2')) return toast('Les deux mots de passe sont différents.', 'error');
-    const btn = form.querySelector('button');
-    setBusy(btn, true, 'Vérification…');
-    try {
-      const { header, dek } = await C.resetPasswordWithRecovery(state.header, f.get('key'), f.get('pw'));
-      await S.setHeader(header);
-      state.header = header;
-      state.dek = dek;
-      history.replaceState(null, '', '#/');
-      await afterUnlock();
-      toast('Nouveau mot de passe enregistré.', 'success');
-    } catch (err) {
-      setBusy(btn, false);
-      toast(err.message === 'BAD_SECRET' ? 'Clé de secours incorrecte.' : err.message, 'error');
     }
   });
 }
@@ -1155,7 +1096,6 @@ function viewSettings() {
       <label>Nouveau mot de passe<input name="pw" type="password" required minlength="${C.MIN_PASSWORD_LENGTH}" autocomplete="new-password"></label>
       <label>Confirmez<input name="pw2" type="password" required autocomplete="new-password"></label>
       <button class="btn" type="submit">Changer le mot de passe</button>
-      <p class="hint">Votre clé de secours reste valable.</p>
     </form>
 
     <section class="card">
@@ -1524,10 +1464,6 @@ document.addEventListener('click', async (e) => {
   if (!el) return;
   const { action, id } = el.dataset;
   if (action === 'lock') return lock('Coffre verrouillé.');
-  if (action === 'download-kit') {
-    const text = `Clé de secours – ${state.settings?.householdName ?? 'Mon foyer'}\n\n${state.pendingRecoveryKey}\n\nCette clé permet de récupérer votre coffre si vous oubliez votre mot de passe.\nGardez-la en lieu sûr, hors de votre téléphone. Ne la partagez avec personne.\n`;
-    return download('cle-de-secours.txt', text, 'text/plain');
-  }
   if (action === 'export') return exportBackup();
   if (action === 'enable-notifications') {
     const res = await Notification.requestPermission();
@@ -1595,8 +1531,7 @@ async function render() {
   window.scrollTo(0, 0);
   const hash = location.hash || '#/';
   if (!state.header) return hash === '#/creer' ? viewSetup() : hash === '#/existant' ? viewExisting() : viewWelcome();
-  if (state.pendingRecoveryKey && state.dek) return viewRecoveryKey();
-  if (!state.dek) return hash === '#/recover' ? viewRecover() : hash === '#/effacer' ? viewWipe() : viewUnlock();
+  if (!state.dek) return hash === '#/effacer' ? viewWipe() : viewUnlock();
   if (!state.settings) {
     // Coffre déverrouillé mais données encore en cours de déchiffrement.
     app.innerHTML = '<p class="loading">Ouverture du coffre…</p>';

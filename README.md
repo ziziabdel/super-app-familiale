@@ -8,7 +8,7 @@ Cahier des charges : https://claude.ai/artifact/8nLBpP7kMxvViYj1exTLhm
 
 **Étape 1 (cette version)**
 
-- Coffre chiffré sur l'appareil : mot de passe maître (bouton « œil » pour voir ce qu'on tape) et clé de secours.
+- Coffre chiffré sur l'appareil, protégé par un mot de passe (bouton « œil » pour voir ce qu'on tape). La clé de secours a été retirée de l'interface (jugée trop compliquée) : elle sera remplacée par la récupération par e-mail avec les comptes en ligne. En attendant, un mot de passe oublié oblige à effacer le coffre (lien sur l'écran verrouillé).
 - Import groupé, l'entrée principale (boutons « Importer » et « Scanner » de l'accueil) : plusieurs photos, PDF ou scans d'un coup ; chacun est analysé sur l'appareil (texte des PDF numériques lu directement avec PDF.js, OCR pour les photos et les PDF scannés), pré-rempli, puis tout est validé en un geste. La saisie manuelle reste possible.
 - Logo « famille et bouclier » (icône de l'écran d'accueil comprise).
 - Verrouillage automatique après quelques minutes sans activité.
@@ -25,15 +25,17 @@ Cahier des charges : https://claude.ai/artifact/8nLBpP7kMxvViYj1exTLhm
 
 **Pas encore fait**
 
+- Comptes en ligne (Supabase) : inscription avec e-mail et numéro de téléphone, connexion avec l'un ou l'autre et le mot de passe, validation de l'e-mail, « Mot de passe oublié » par e-mail, chacun peut créer son propre coffre. En attente de la création du projet Supabase.
+
 - Synchronisation entre plusieurs appareils et partage réel entre membres : les données restent sur un seul appareil pour l'instant.
 - Rappels quand l'app est fermée (il faudra un serveur).
 - Les 17 autres modules du cahier des charges.
 
 ## Sécurité, en bref
 
-- Tout est chiffré sur l'appareil (AES-GCM 256 bits). La clé de données est protégée par le mot de passe maître (PBKDF2-SHA256, 600 000 itérations) et par la clé de secours.
+- Tout est chiffré sur l'appareil (AES-GCM 256 bits). La clé de données est protégée par le mot de passe maître (PBKDF2-SHA256, 600 000 itérations) (une clé de secours est encore générée par `crypto.js`, mais n'est plus affichée).
 - Rien n'est envoyé sur internet : l'app ne fait aucun appel réseau.
-- Sans mot de passe ni clé de secours, les données sont **définitivement perdues**. C'est le prix du chiffrement « zéro connaissance ».
+- Sans le mot de passe, les données sont **définitivement perdues** (pas de récupération tant que les comptes en ligne ne sont pas en place).
 - Cette version n'a pas encore été auditée par un professionnel de la sécurité. Un audit est prévu avant toute ouverture au public.
 
 ## Essayer l'application
@@ -65,7 +67,7 @@ node tests/e2e-import.cjs                             # import groupé : photos,
 npm test                                              # tout
 ```
 
-Le test de bout en bout vérifie : création du coffre, clé de secours, ajout d'un membre, ajout d'un document avec photo, alerte d'expiration, recherche, partage par groupe, verrouillage, absence de données en clair, sauvegarde, restauration sur un autre navigateur et récupération avec la clé de secours.
+Le test de bout en bout vérifie : création du coffre, ajout d'un membre, ajout d'un document avec photo, alerte d'expiration, recherche, partage par groupe, verrouillage, absence de données en clair, sauvegarde, restauration sur un autre navigateur, et le lien « Mot de passe oublié » vers l'effacement du coffre.
 
 ## Organisation du code
 

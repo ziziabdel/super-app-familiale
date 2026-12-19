@@ -99,8 +99,7 @@ const passportHTML = (m) => `<body style="margin:0;height:100vh;background:#2a20
     await page.locator('input[name="pw"]').fill(PW);
     await page.getByLabel('Confirmez le mot de passe').fill(PW);
     await page.getByRole('button', { name: 'Créer le coffre' }).click();
-    await page.getByLabel("J'ai noté ma clé de secours en lieu sûr").check({ timeout: 20000 });
-    await page.getByRole('button', { name: 'Accéder à mon coffre' }).click();
+    await page.getByRole('heading', { name: 'Accueil', exact: true }).waitFor({ timeout: 20000 });
     await page.goto(`${BASE}#/foyer/membre/new`);
     await page.getByLabel('Prénom').fill('Anna');
     await page.getByRole('button', { name: 'Enregistrer' }).click();
@@ -169,7 +168,7 @@ const passportHTML = (m) => `<body style="margin:0;height:100vh;background:#2a20
 
     // Écran verrouillé → « Effacer ce coffre et recommencer » → retour à l'accueil de bienvenue.
     await page.getByRole('button', { name: 'Verrouiller le coffre' }).click();
-    await page.getByRole('link', { name: 'Effacer ce coffre et recommencer' }).click();
+    await page.getByRole('link', { name: /Effacer ce coffre et recommencer/ }).click();
     await page.getByRole('heading', { name: 'Effacer ce coffre ?' }).waitFor();
     await page.screenshot({ path: path.join(SHOTS, '43-effacer-coffre.png') });
     await page.getByRole('button', { name: 'Effacer définitivement' }).click();

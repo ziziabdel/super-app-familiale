@@ -50,8 +50,7 @@ async function makePhoto(browser, file, { tilt, title }) {
     await page.locator('input[name="pw"]').fill(PW);
     await page.getByLabel('Confirmez le mot de passe').fill(PW);
     await page.getByRole('button', { name: 'Créer le coffre' }).click();
-    await page.getByLabel("J'ai noté ma clé de secours en lieu sûr").check({ timeout: 20000 });
-    await page.getByRole('button', { name: 'Accéder à mon coffre' }).click();
+    await page.getByRole('heading', { name: 'Accueil', exact: true }).waitFor({ timeout: 20000 });
 
     await page.goto(`${BASE}#/doc/new?module=identite`);
     await page.getByLabel('Type de document').selectOption('autre');

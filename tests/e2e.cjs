@@ -40,16 +40,9 @@ function isoIn(days) {
     await page.getByLabel('Confirmez le mot de passe').fill(PW);
     await shot('01-creation');
     await page.getByRole('button', { name: 'Créer le coffre' }).click();
-    const key = await page.getByTestId('recovery-key').textContent({ timeout: 20000 });
-    assert.match(key, /^([A-Z2-9]{4}-){7}[A-Z2-9]{4}$/);
-    await shot('02-cle-de-secours');
-    const kitDl = page.waitForEvent('download');
-    await page.getByRole('button', { name: 'Télécharger la clé' }).click();
-    assert.equal((await kitDl).suggestedFilename(), 'cle-de-secours.txt');
-    await page.getByLabel("J'ai noté ma clé de secours en lieu sûr").check();
-    await page.getByRole('button', { name: 'Accéder à mon coffre' }).click();
-    await page.getByRole('heading', { name: 'Accueil', exact: true }).waitFor();
-    step('coffre créé, clé de secours affichée et téléchargeable');
+    await page.getByRole('heading', { name: 'Accueil', exact: true }).waitFor({ timeout: 20000 });
+    assert.equal(await page.getByText(/clé de secours/i).count(), 0);
+    step('coffre créé, accès direct à l’accueil (plus de clé de secours)');
 
     // 2. Ajout d'un enfant, hors du groupe Parents
     await page.goto(`${BASE}#/foyer/membre/new`);
@@ -167,15 +160,15 @@ function isoIn(days) {
     await context2.close();
     step('sauvegarde restaurée sur un autre navigateur (affichage ordinateur)');
 
-    // 11. Mot de passe oublié avec la clé de secours
+    // 11. Mot de passe oublié : mène à l'écran d'effacement ; « Retour » ne touche à rien.
     await page.getByRole('button', { name: 'Verrouiller le coffre' }).click();
     await page.getByRole('link', { name: /Mot de passe oublié/ }).click();
-    await page.getByLabel('Clé de secours').fill(key);
-    await page.getByLabel('Nouveau mot de passe').fill('Nouveau-mot-de-passe-2027');
-    await page.getByLabel('Confirmez').fill('Nouveau-mot-de-passe-2027');
-    await page.getByRole('button', { name: 'Valider' }).click();
+    await page.getByRole('heading', { name: 'Effacer ce coffre ?' }).waitFor();
+    await page.getByRole('link', { name: 'Retour' }).click();
+    await page.locator('input[name="pw"]').fill(PW);
+    await page.getByRole('button', { name: 'Déverrouiller' }).click();
     await page.getByRole('heading', { name: 'Accueil', exact: true }).waitFor({ timeout: 20000 });
-    step('récupération par clé de secours et nouveau mot de passe');
+    step('« Mot de passe oublié » propose d’effacer ; retour sans rien perdre');
 
     assert.deepEqual(errors, [], `erreurs dans la console : ${errors.join(' | ')}`);
     step('aucune erreur JavaScript');
