@@ -347,3 +347,21 @@ test('maison : documents du logement rangés dans « Maison »', () => {
   assert.equal(i.module, 'identite');
   assert.equal(i.type, 'autre');
 });
+
+test('laboratoire : années sur 2 chiffres, nom coupé par la colonne, nom du labo sur 3 lignes', () => {
+  const fam = [{ id: 'j', name: 'Jeannot' }, { id: 'm', name: 'Marie Dupont' }];
+  // Lecture d'une vraie photo (noms remplacés) : traduction du logo mêlée au texte, antériorités datées.
+  const net = 'LABORATOIRE\nD’ANALYSES MEDICALES Aucdaf OH ALAN\nDU PORT fe Ù Lei\n\nDr Claire MOREAU\nPharmacien Biologiste\n\nPrélèvement effectué le 14/06/22 Mr DUPONT JEANNO)\nEdition du : 15/06/22 Né (e) le : PT be\nRéférence : 22F247\n\nHématologie\nNormales Antériorités\n(Homme Adulte)\n20/01/2020\nHEMATIES 4,88 M/mm 41-6 526\nHématocrite 44% 40-50 46\nLEUCOCYTES 6000 /mm3 3500 - 10000 10800\nBiochimie\nProtéine C réactive <5 mg/l';
+  const r = analyzeTexts([net], fam);
+  assert.equal(r.type, 'analyses');
+  assert.equal(r.issueDate, '2022-06-14'); // prélèvement, ni l'édition ni l'antériorité de 2020
+  assert.equal(r.issuer, 'Laboratoire d’analyses Medicales du Port');
+  assert.equal(r.ownerId, 'j'); // « JEANNO » coupé : c'est bien Jeannot
+  // Même document en photo compressée : les barres des dates ont disparu.
+  const flou = 'LABORATOIRE\nD’ANALYSES MEDICALES\nDU PORT\n\nPrélèvement effectué le 14/0622 Mr DUPONT JEANNOT\nEdition du = 150622 Né (e) le: 06/12/1979\nHématologie\nHEMATIES 4,88\nLEUCOCYTES 6000';
+  const f = analyzeTexts([flou], fam);
+  assert.equal(f.issueDate, '2022-06-14');
+  assert.equal(f.birthDate, '1979-12-06');
+  // Un nom de 4 lettres ou moins coupé ne suffit pas.
+  assert.equal(analyzeTexts(['ORDONNANCE\nPatient : M. DUP\nDOLIPRANE'], [{ id: 'x', name: 'Dupuis' }]).ownerId, null);
+});

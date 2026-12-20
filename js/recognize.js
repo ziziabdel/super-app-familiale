@@ -570,6 +570,7 @@ export function withAccents(name, original) {
   return name
     .split(' ')
     .map((part) => {
+      if (/^(?:de|du|des|la|le)$/.test(part)) return part; // particules : « Laboratoire du Port »
       const found = words.get(norm(part));
       return found && found !== found.toUpperCase() ? found[0].toUpperCase() + found.slice(1).toLowerCase() : found && /[^\x00-\x7F]/.test(found) ? titleCase(found) : part;
     })
@@ -616,6 +617,14 @@ export function doctorFromText(T) {
 }
 
 export function facilityFromText(T) {
+  // « LABORATOIRE / D'ANALYSES MEDICALES / DU PHARE » : nom souvent réparti sur plusieurs lignes,
+  // entouré d'autres textes (logo, traduction).
+  const lab = /\bLABORATOIRE(\s+D.?ANALYSES?(?:\s+(?:DE\s+BIOLOGIE\s+)?MEDICALES?)?|\s+DE\s+BIOLOGIE(?:\s+MEDICALE)?)([^\n]*)\n?([^\n]*)/.exec(T);
+  if (lab) {
+    const own = (s) => /^\s*((?:DU|DE LA|DES|DE L.?)\s+[A-Z][A-Z'\-]{2,}(?:\s+[A-Z][A-Z'\-]{2,})?)/.exec(s)?.[1];
+    const tail = own(lab[2]) ?? own(lab[3]) ?? '';
+    return titleCase(`LABORATOIRE${lab[1].replace(/\s+/g, ' ')}${tail ? ` ${tail}` : ''}`.trim()).replace(/\bD(['’])(?=\p{L})/gu, 'd$1').replace(/ (Du|Des|De La|De) /g, (x) => x.toLowerCase());
+  }
   const m = /\b((?:CENTRE HOSPITALIER(?: UNIVERSITAIRE)?|HOPITAL|CHU|CHR|POLYCLINIQUE|CLINIQUE|LABORATOIRE|CABINET(?: MEDICAL| DE RADIOLOGIE)?|CENTRE D.?IMAGERIE(?: MEDICALE)?|CENTRE MEDICAL|MAISON DE SANTE)(?:[ \-'][A-Z][A-Z'\-]*){0,4})/.exec(T);
   if (!m) return '';
   return titleCase(m[1].trim()).replace(/\bChu\b/, 'CHU').replace(/\bChr\b/, 'CHR');
@@ -631,6 +640,15 @@ function allDates(T) {
   let m;
   while ((m = reNum.exec(T))) {
     const iso = toISO(m);
+    if (iso) out.push({ iso, at: m.index, len: m[0].length });
+  }
+  // Année sur 2 chiffres (« 14/06/22 », fréquent sur les comptes rendus de laboratoire) :
+  // seulement avec / ou . et sans chiffre autour, pour ne pas lire un résultat comme une date.
+  const re2 = /(?<![\d.,/])(\d{1,2})[./](\d{1,2})[./](\d{2})(?![\d.,/])/g;
+  const cur = new Date().getFullYear() % 100;
+  while ((m = re2.exec(T))) {
+    const yy = Number(m[3]);
+    const iso = toISO([m[0], m[1], m[2], String(yy <= cur + 1 ? 2000 + yy : 1900 + yy)]);
     if (iso) out.push({ iso, at: m.index, len: m[0].length });
   }
   const reTxt = new RegExp(MONTH_RE.source, 'g');
@@ -651,7 +669,7 @@ const DATE_LABELS = [
   ['birth', new RegExp(`\\bNEE?(?:[ \\t]?\\(E\\))?[ \\t]*(?:LE|L[1I|]|[1I|]E)\\b|\\bNEE?[ \\t]?\\(E\\)|\\bDATE[ \\t]+(?:DE[ \\t]+)?${NAISS}|(?<!LIEU[ \\t]{1,3}DE[ \\t]{1,3})\\b${NAISS}|\\bDDN\\b|\\bD\\.[ \\t]?N\\.|\\bDN[ \\t]*:|\\bDATE OF BIRTH\\b|\\bBIRTH ?DATE\\b|\\bDOB\\b`)],
   ['issue', /\bDATE DE DELIVRANCE|\bDELIVRE[E]?(?:[ \t]+LE)?\b|\bDELIVRANCE|\bEMIS LE\b|\bDATE OF ISSUE\b|\bISSUE DATE\b/],
   ['expiry', /\bDATE D.?EXPIR[A-Z]*\.?|\bEXPIRE[ \t]+LE\b|\bEXPIRATION\b|\bVALABLE JUSQU[A-Z']*|\bFIN DE VALIDITE\b|\bDATE OF EXPIRY\b|\bEXPIRY DATE\b|\bVALID UNTIL\b/],
-  ['doc', /\bDATE (?:DE L.?|D.?|DU |DE )?EXAMEN\b|\bDATE (?:DU|DE) PRELEVEMENT\b|\bPRELEVE(?:MENT)?(?: DU| LE)?\b|\bDATE DE SORTIE\b|\bDATE DE (?:LA )?CONSULTATION\b|\bFAIT A [A-Z' -]{2,30}?LE\b|\bFAIT LE\b|\bEDITE(?:E)? LE\b|\bDATE D.?EDITION\b|\bDATE DU COMPTE.RENDU\b|\bDATE DE L.?ORDONNANCE\b|\bDATE DE PRESCRIPTION\b|\bDATE DE (?:LA )?VISITE\b|\bDATE DES SOINS\b|\bDATE\b[ \t]*:/],
+  ['doc', /\bDATE (?:DE L.?|D.?|DU |DE )?EXAMEN\b|\bDATE (?:DU|DE) PRELEVEMENT\b|\bPRELEVE(?:MENT)?(?: EFFECTUE| REALISE)?(?: DU| LE)?\b|\bDATE DE SORTIE\b|\bDATE DE (?:LA )?CONSULTATION\b|\bFAIT A [A-Z' -]{2,30}?LE\b|\bFAIT LE\b|\bEDITE(?:E)? LE\b|\bDATE D.?EDITION\b|\bEDITION DU\b|\bDATE DU RESULTAT\b|\bDATE DU COMPTE.RENDU\b|\bDATE DE L.?ORDONNANCE\b|\bDATE DE PRESCRIPTION\b|\bDATE DE (?:LA )?VISITE\b|\bDATE DES SOINS\b|\bDATE\b[ \t]*:/],
   // Dates qui ne sont pas celle du document : entrée à l'hôpital, rendez-vous, antériorités…
   ['other', /\bDATE D.?ENTREE\b|\bENTRE(?:E)? LE\b|\bRENDEZ.VOUS\b|\bPROCHAIN\b|\bANTERIORITE[S]?\b|\bPRECEDENT[ES]*\b|\bRESULTATS? DU\b|\bJUSQU.?AU\b|\bCONTROLE LE\b|\bA REVOIR\b/],
   ['weak', /\bLE\b/],
@@ -665,6 +683,14 @@ const PERMIS_LABELS = [
 ];
 // Ligne qui présente une personne : une date seule y est sa date de naissance.
 const PERSON_LINE = /\b(?:MME|MADAME|MONSIEUR|MR|MLLE|MADEMOISELLE|PATIENTE?|ENFANT|BENEFICIAIRE|ASSURE[E]?|NOM)\b|\bM\.[ \t]+[A-Z]|\b\d{1,3}[ \t]?ANS\b|\bAGE\b/;
+
+function looseDate(s) {
+  const m = /^[\s:=.\-]*(\d{2})\s?[./]?\s?(\d{2})\s?[./]?\s?((?:19|20)\d{2}|\d{2})(?!\d)/.exec(s);
+  if (!m) return '';
+  const cur = new Date().getFullYear() % 100;
+  const y = m[3].length === 4 ? m[3] : String(Number(m[3]) <= cur + 1 ? 2000 + Number(m[3]) : 1900 + Number(m[3]));
+  return toISO([m[0], m[1], m[2], y]);
+}
 
 function labelledDates(T, type = '') {
   const labels = type === 'permis' ? [...PERMIS_LABELS, ...DATE_LABELS] : DATE_LABELS;
@@ -699,7 +725,10 @@ function labelledDates(T, type = '') {
     found.forEach((f, i) => {
       const next = found[i + 1]?.at ?? Infinity;
       const d = dates.find((x) => !x.used && x.at >= f.end && x.at < next && x.at - f.end <= 50);
-      if (d) { d.used = true; out[f.kind].push(d.iso); }
+      if (d) { d.used = true; out[f.kind].push(d.iso); return; }
+      // Juste après un libellé de date, séparateurs perdus par l'OCR : « 14/0622 », « 150672 ».
+      const loose = f.kind !== 'weak' && f.kind !== 'other' && looseDate(line.slice(f.end, Math.min(next, f.end + 24)));
+      if (loose) out[f.kind].push(loose);
       else if (!dates.some((x) => x.at >= f.end)) pending.push(f);
     });
     const person = PERSON_LINE.test(line);
@@ -733,12 +762,15 @@ const tokens = (s) => norm(s).split(/[^A-Z]+/).filter((t) => t.length >= 2);
 export function matchMember(members, { givenNames = '', surname = '', text = '' } = {}) {
   const wanted = new Set([...tokens(givenNames), ...tokens(surname)]);
   const pool = wanted.size ? wanted : new Set(tokens(text));
+  // Nom lu en entier ou coupé par la mise en page (5 lettres au moins : « ABDERRA » pour « ABDERRAHIM »).
+  const near = (a, b) => a === b || (a.length >= 5 && b.length >= 5 && (a.startsWith(b) || b.startsWith(a)));
+  const inPool = (t) => pool.has(t) || (wanted.size > 0 && [...wanted].some((w) => near(w, t)));
   const info = members.map((m) => ({ m, toks: [...new Set(tokens(m.name))] })).filter((x) => x.toks.length);
   const count = new Map();
   for (const { toks } of info) for (const t of toks) count.set(t, (count.get(t) ?? 0) + 1);
   const scored = info
     .map(({ m, toks }) => {
-      const hits = toks.filter((t) => pool.has(t));
+      const hits = toks.filter(inPool);
       return { m, full: hits.length === toks.length, hits: hits.length, distinctive: hits.some((t) => count.get(t) === 1) };
     })
     .filter((x) => x.hits);
@@ -747,7 +779,7 @@ export function matchMember(members, { givenNames = '', surname = '', text = '' 
     // deux noms contenu dans l'autre). « Zizi Mohamed » ne désigne pas « Karim Zizi ».
     const ok = scored
       .map((x) => ({ ...x, toks: info.find((i) => i.m === x.m).toks }))
-      .filter((x) => x.hits >= 2 || x.full || [...wanted].every((t) => x.toks.includes(t)));
+      .filter((x) => x.hits >= 2 || x.full || [...wanted].every((t) => x.toks.some((u) => near(t, u))));
     if (!ok.length) return null;
     const top = Math.max(...ok.map((x) => x.hits));
     const best = ok.filter((x) => x.hits === top);
