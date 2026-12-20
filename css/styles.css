@@ -634,3 +634,23 @@ textarea { font-size: max(16px, 1rem) !important; }
 .imp-step-actions #imp-drop { flex: 0 0 34%; }
 .imp-step-actions .btn.primary { flex: 1; }
 .imp-all { text-align: center; margin: 0.8rem 0 0; }
+/* Scanner : viseur en direct, bords suivis pendant la visée */
+.cam { position: relative; align-self: stretch; flex: 1 1 auto; min-height: 260px; border-radius: 14px; overflow: hidden; background: #000; }
+.cam-video, .cam-quad { position: absolute; inset: 0; width: 100%; height: 100%; }
+.cam-video { object-fit: cover; }
+.cam-quad polygon { fill: rgba(216, 183, 124, 0.14); stroke: #d8b77c; stroke-width: 4; stroke-dasharray: 14 10; vector-effect: non-scaling-stroke; opacity: 0; transition: opacity 0.2s; }
+.cam-quad.on polygon { opacity: 1; }
+.cam-quad.stable polygon { fill: rgba(46, 204, 113, 0.18); stroke: #2ecc71; stroke-dasharray: none; stroke-width: 5; }
+.cam-status { position: absolute; left: 50%; bottom: 0.9rem; transform: translateX(-50%); width: max-content; max-width: calc(100% - 1.5rem); margin: 0; padding: 0.5rem 0.85rem; border-radius: 999px; background: rgba(12, 14, 13, 0.72); color: #f3f5f8; font-size: 0.9rem; text-align: center; }
+.cam-status.ok { color: #b9f3cf; }
+.cam-status.bad { border-radius: 14px; color: #ffd6d6; }
+.cam-flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; }
+.cam-flash.go { animation: cam-flash 0.35s ease-out; }
+@keyframes cam-flash { from { opacity: 0.85; } to { opacity: 0; } }
+.cam-shutter { width: 74px; height: 74px; border-radius: 50%; border: 5px solid #f3f5f8; background: #f3f5f8; box-shadow: inset 0 0 0 4px #0c0e0d; cursor: pointer; flex-shrink: 0; }
+.cam-shutter:disabled { opacity: 0.4; }
+.cam-shutter:active { transform: scale(0.94); }
+.cam-auto { display: flex; align-items: center; gap: 0.4rem; font-size: 0.9rem; color: #c9d1dc; cursor: pointer; flex: 1; justify-content: flex-start; }
+.cam-auto input { width: 22px; height: 22px; accent-color: #d8b77c; }
+.cam-native { position: relative; flex: 1; max-width: 9.5rem; }
+.scan-bottom:has(.cam-shutter) { flex-wrap: nowrap; align-items: center; justify-content: space-between; }

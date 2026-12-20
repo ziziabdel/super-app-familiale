@@ -123,6 +123,94 @@ async function makePhoto(browser, file, { tilt, title }) {
     await shot('16-document-pdf');
     step(`PDF chiffré puis relu : 2 pages, ${(pdfInfo.size / 1024).toFixed(0)} Ko`);
 
+    // Viseur en direct : fausse caméra (un canvas filme la photo de biais ; elle bouge, puis s'immobilise).
+    const fakeCam = async (src, { moveMs = 1500, deny = false } = {}) =>
+      page.evaluate(
+        ({ src, moveMs, deny }) => {
+          navigator.mediaDevices.getUserMedia = async () => {
+            if (deny) throw new DOMException('refus', 'NotAllowedError');
+            const img = new Image();
+            img.src = src;
+            await img.decode();
+            const c = document.createElement('canvas');
+            c.width = 1080;
+            c.height = 1440;
+            const ctx = c.getContext('2d');
+            const t0 = performance.now();
+            const draw = () => {
+              const t = performance.now() - t0;
+              const dx = t < moveMs ? Math.sin(t / 90) * 60 : 0;
+              ctx.fillStyle = '#2a2018';
+              ctx.fillRect(0, 0, c.width, c.height);
+              ctx.drawImage(img, dx, 0, c.width, c.height);
+              window.__camTimer = setTimeout(draw, 40);
+            };
+            clearTimeout(window.__camTimer);
+            draw();
+            return c.captureStream(25);
+          };
+        },
+        { src, moveMs, deny },
+      );
+    const photoURL = `data:image/jpeg;base64,${fs.readFileSync(photo1).toString('base64')}`;
+    await page.goto(`${BASE}#/doc/new?module=identite`);
+    await page.getByLabel('Type de document').selectOption('autre');
+    await page.getByRole('button', { name: 'Scanner le document' }).click();
+    await fakeCam(photoURL, { moveMs: 2500 });
+    await page.evaluate(() => localStorage.removeItem('scan-auto'));
+    t0 = Date.now();
+    await page.getByRole('button', { name: 'Scanner avec la caméra' }).click();
+    await page.locator('.cam-quad.on').waitFor({ timeout: 10000 });
+    step(`viseur : cadre affiché sur les bords du document pendant la visée (${Date.now() - t0} ms)`);
+    await page.waitForTimeout(300);
+    await shot('17-scanner-viseur');
+    await page.getByText('Bords détectés automatiquement').waitFor({ timeout: 15000 });
+    const liveMs = Date.now() - t0;
+    assert.ok(liveMs > 2500, `prise automatique trop tôt, pendant que ça bougeait (${liveMs} ms)`);
+    const pts = await page.locator('.scan-quad polygon').getAttribute('points');
+    const svgBox = await page.locator('.scan-quad').getAttribute('viewBox');
+    const [, , vbw, vbh] = svgBox.split(' ').map(Number);
+    const xy = pts.trim().split(' ').map((p) => p.split(',').map(Number));
+    // Les coins ne sont pas ceux « par défaut » (6 % du bord) : le document a été trouvé.
+    const share = Math.abs(xy.reduce((a, [x, y], i) => { const [nx, ny] = xy[(i + 1) % 4]; return a + x * ny - nx * y; }, 0)) / 2 / (vbw * vbh);
+    assert.ok(share > 0.25 && share < 0.8, `surface du document inattendue : ${share.toFixed(2)}`);
+    await shot('18-scanner-viseur-pris');
+    step(`photo prise toute seule une fois immobile (${liveMs} ms), bords repris pour l’ajustement (${Math.round(share * 100)} % de l’image)`);
+    await page.getByRole('button', { name: 'Suivant' }).click();
+    await page.locator('.scan-page').waitFor({ timeout: 30000 });
+    const liveSize = await page.locator('.scan-page').evaluate((c) => [c.width, c.height]);
+    assert.ok(liveSize[1] > liveSize[0], 'page en portrait');
+    await page.getByRole('button', { name: 'Valider la page' }).click();
+    await page.getByText('Pages scannées').waitFor();
+
+    // Prise auto désactivée : rien ne se prend tout seul, le déclencheur le fait.
+    await fakeCam(photoURL, { moveMs: 0 });
+    await page.getByRole('button', { name: 'Ajouter une page' }).click();
+    await page.locator('.cam-quad.on').waitFor({ timeout: 10000 });
+    await page.getByLabel('Prise auto').uncheck();
+    await page.waitForTimeout(2500);
+    assert.equal(await page.locator('.cam-video').count(), 1, 'photo prise alors que la prise auto est coupée');
+    await page.getByText('Document bien cadré : prenez la photo.').waitFor();
+    await page.getByRole('button', { name: 'Prendre la photo' }).click();
+    await page.getByText('Bords détectés automatiquement').waitFor({ timeout: 15000 });
+    assert.equal(await page.evaluate(() => localStorage.getItem('scan-auto')), '0');
+    await page.getByRole('button', { name: '‹ Retour' }).click();
+    step('prise auto coupée (choix retenu) : photo au déclencheur');
+
+    // Caméra refusée : message clair, puis l'appareil photo du téléphone prend le relais.
+    await fakeCam(photoURL, { deny: true });
+    await page.getByRole('button', { name: 'Ajouter une page' }).click();
+    await page.getByText(/Accès à la caméra refusé/).waitFor();
+    await shot('19-scanner-camera-refusee');
+    await page.getByRole('button', { name: '‹ Retour' }).click();
+    await page.locator('label.btn.primary', { hasText: 'Ajouter une page' }).locator('input[capture]').waitFor({ state: 'attached' });
+    assert.equal(await page.locator('.cam-video').count(), 0);
+    const tracks = await page.evaluate(() => document.querySelectorAll('video').length);
+    assert.equal(tracks, 0);
+    step('caméra refusée : explication, puis appareil photo du téléphone proposé');
+    await page.evaluate(() => localStorage.removeItem('scan-auto'));
+    await page.getByRole('button', { name: 'Annuler' }).click();
+
     // Un scan d'une seule page reste une image affichée directement
     await page.goto(`${BASE}#/doc/new?module=identite`);
     await page.getByRole('button', { name: 'Scanner le document' }).click();

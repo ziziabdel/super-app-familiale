@@ -1,4 +1,5 @@
-// Écran du scanner : photo → ajustement des bords → rendu → pages → JPEG ou PDF.
+// Écran du scanner : viseur en direct (bords détectés pendant la visée, prise automatique)
+// ou photo → ajustement des bords → rendu → pages → JPEG ou PDF.
 import { detectCorners, buildPdf, warpPerspective, enhance, outputSize, MAX_SIDE } from './scan.js';
 import { todayISO } from './dates.js';
 
@@ -114,6 +115,54 @@ const DEFAULT_CORNERS = [
 const ICON_CAMERA =
   '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>';
 
+// ---------- Viseur en direct ----------
+
+// Caméra en direct possible (https, navigateur récent) ? Sinon : appareil photo du téléphone.
+const liveCamera = () => !!navigator.mediaDevices?.getUserMedia && window.isSecureContext !== false;
+
+const LIVE_SIDE = 480; // taille de l'image analysée à chaque instant (rapide)
+const STABLE_FRAMES = 7; // ~1 s sans bouger avant la prise automatique
+const AUTO_KEY = 'scan-auto';
+
+function quadArea(q) {
+  let a = 0;
+  for (let i = 0; i < 4; i++) {
+    const p = q[i];
+    const n = q[(i + 1) % 4];
+    a += p.x * n.y - n.x * p.y;
+  }
+  return Math.abs(a) / 2;
+}
+
+function isConvex(q) {
+  let sign = 0;
+  for (let i = 0; i < 4; i++) {
+    const a = q[i];
+    const b = q[(i + 1) % 4];
+    const c = q[(i + 2) % 4];
+    const z = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+    if (Math.abs(z) < 1e-9) return false;
+    if (sign && Math.sign(z) !== sign) return false;
+    sign = Math.sign(z);
+  }
+  return true;
+}
+
+// Bords du document dans une image vidéo, en coordonnées 0–1 ; null si rien de crédible.
+export function liveQuad(img) {
+  const found = detectCorners(img);
+  if (!found) return null;
+  const q = found.map((p) => ({ x: p.x / img.width, y: p.y / img.height }));
+  const a = quadArea(q);
+  if (a < 0.12 || a > 0.97 || !isConvex(q)) return null;
+  return q;
+}
+
+// Déplacement maximal d'un coin entre deux images (0–1).
+export function quadMove(a, b) {
+  return Math.max(...a.map((p, i) => Math.hypot(p.x - b[i].x, p.y - b[i].y)));
+}
+
 // ---------- Écran ----------
 
 export function openScanner({ onDone, toast }) {
@@ -125,15 +174,30 @@ export function openScanner({ onDone, toast }) {
   document.body.appendChild(root);
   document.body.classList.add('no-scroll');
 
-  const st = { pages: [], current: null, busy: false };
+  const st = { pages: [], current: null, busy: false, cam: null, liveFailed: false };
+  let autoShot = true;
+  try {
+    autoShot = localStorage.getItem(AUTO_KEY) !== '0';
+  } catch {}
+
+  function stopCam() {
+    const cam = st.cam;
+    if (!cam) return;
+    st.cam = null;
+    clearTimeout(cam.timer);
+    cam.stream?.getTracks().forEach((t) => t.stop());
+    document.removeEventListener('visibilitychange', cam.onHide);
+  }
 
   function close() {
+    stopCam();
     for (const p of st.pages) URL.revokeObjectURL(p.url);
     root.remove();
     document.body.classList.remove('no-scroll');
   }
 
   function frame(title, body, footer, { back } = {}) {
+    stopCam(); // tout changement d'écran éteint la caméra
     st.busy = false; // chaque nouvel écran repart d'un état libre
     root.innerHTML = `
       <header class="scan-top">
@@ -159,17 +223,26 @@ export function openScanner({ onDone, toast }) {
           <button class="scan-remove" data-s="remove" data-i="${i}" aria-label="Retirer la page ${i + 1}">×</button></figure>`,
       )
       .join('');
+    const live = liveCamera() && !st.liveFailed;
+    const nativeCam = (cls, label) =>
+      `<label class="btn big ${cls}">${ICON_CAMERA}<span>${label}</span>
+          <input type="file" accept="image/*" capture="environment" data-s="file" class="visually-hidden-input"></label>`;
     frame(
       st.pages.length ? 'Pages scannées' : 'Scanner un document',
       `
       ${st.pages.length ? `<div class="scan-thumbs">${thumbs}</div>` : `<ul class="scan-tips">
         <li>Posez le document à plat, sur une surface sombre et unie.</li>
         <li>Placez-vous bien au-dessus, dans un endroit bien éclairé.</li>
-        <li>L'app détecte les bords, redresse la page et retire les ombres.</li>
+        ${live ? '<li>Visez : un cadre vert suit les bords du document. Ne bougez plus, la photo se prend toute seule.</li>' : ''}
+        <li>L'app redresse la page et retire les ombres.</li>
       </ul>`}
       <div class="scan-actions">
-        <label class="btn primary big">${ICON_CAMERA}<span>${st.pages.length ? 'Ajouter une page' : 'Prendre une photo'}</span>
-          <input type="file" accept="image/*" capture="environment" data-s="file" class="visually-hidden-input"></label>
+        ${
+          live
+            ? `<button class="btn primary big" data-s="live">${ICON_CAMERA}<span>${st.pages.length ? 'Ajouter une page' : 'Scanner avec la caméra'}</span></button>
+        ${nativeCam('ghost', 'Appareil photo du téléphone')}`
+            : nativeCam('primary', st.pages.length ? 'Ajouter une page' : 'Prendre une photo')
+        }
         <label class="btn big ghost">Importer une image
           <input type="file" accept="image/*" data-s="file" class="visually-hidden-input"></label>
       </div>`,
@@ -283,6 +356,132 @@ export function openScanner({ onDone, toast }) {
     }
   }
 
+  // 1 bis. Viseur en direct : la caméra filme, les bords du document sont suivis en continu.
+  async function camera() {
+    frame(
+      'Visez le document',
+      `<div class="cam">
+        <video class="cam-video" playsinline muted autoplay></video>
+        <svg class="cam-quad" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><polygon></polygon></svg>
+        <div class="cam-flash"></div>
+        <p class="cam-status" role="status">Ouverture de la caméra…</p>
+      </div>`,
+      `<label class="cam-auto"><input type="checkbox" data-s="autoshot" ${autoShot ? 'checked' : ''}><span>Prise auto</span></label>
+       <button class="cam-shutter" data-s="shoot" aria-label="Prendre la photo" disabled></button>
+       <label class="btn ghost cam-native">Appareil photo<input type="file" accept="image/*" capture="environment" data-s="file" class="visually-hidden-input"></label>`,
+      { back: true },
+    );
+    const video = root.querySelector('.cam-video');
+    const svg = root.querySelector('.cam-quad');
+    const poly = svg.querySelector('polygon');
+    const status = root.querySelector('.cam-status');
+    const shutter = root.querySelector('.cam-shutter');
+    const cam = { stream: null, timer: 0, quad: null, last: null, stable: 0, lost: 0, onHide: null };
+    st.cam = cam;
+    const say = (text, cls = '') => {
+      status.textContent = text;
+      status.className = `cam-status ${cls}`;
+    };
+    try {
+      cam.stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } },
+      });
+    } catch (err) {
+      if (st.cam !== cam) return;
+      st.liveFailed = true;
+      const denied = err?.name === 'NotAllowedError' || err?.name === 'SecurityError';
+      say(
+        denied
+          ? 'Accès à la caméra refusé. Autorisez-le dans les réglages du navigateur, ou touchez « Appareil photo ».'
+          : 'Caméra indisponible sur cet appareil. Touchez « Appareil photo » pour prendre la photo.',
+        'bad',
+      );
+      return;
+    }
+    if (st.cam !== cam) {
+      cam.stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    cam.onHide = () => document.hidden && (st.current ? null : home());
+    document.addEventListener('visibilitychange', cam.onHide);
+    video.srcObject = cam.stream;
+    await video.play().catch(() => {});
+    const small = document.createElement('canvas');
+    const sctx = small.getContext('2d', { willReadFrequently: true });
+
+    const tick = () => {
+      if (st.cam !== cam) return;
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      if (vw && vh) {
+        shutter.disabled = false;
+        svg.setAttribute('viewBox', `0 0 ${vw} ${vh}`);
+        const k = LIVE_SIDE / Math.max(vw, vh);
+        small.width = Math.round(vw * k);
+        small.height = Math.round(vh * k);
+        sctx.drawImage(video, 0, 0, small.width, small.height);
+        const data = sctx.getImageData(0, 0, small.width, small.height);
+        const q = liveQuad({ width: data.width, height: data.height, data: data.data });
+        if (q) {
+          cam.lost = 0;
+          cam.stable = cam.last && quadMove(q, cam.last) < 0.02 ? cam.stable + 1 : 0;
+          cam.last = q;
+          // Lissage : le cadre suit le document sans trembler.
+          cam.quad = cam.quad ? cam.quad.map((p, i) => ({ x: p.x * 0.4 + q[i].x * 0.6, y: p.y * 0.4 + q[i].y * 0.6 })) : q;
+          poly.setAttribute('points', cam.quad.map((p) => `${p.x * vw},${p.y * vh}`).join(' '));
+          const ready = cam.stable >= STABLE_FRAMES;
+          svg.classList.add('on');
+          svg.classList.toggle('stable', cam.stable >= 2);
+          if (ready && autoShot) return shoot();
+          say(cam.stable >= 2 ? (autoShot ? 'Ne bougez plus…' : 'Document bien cadré : prenez la photo.') : 'Document détecté. Tenez le téléphone immobile.', 'ok');
+        } else if (++cam.lost > 3) {
+          cam.quad = null;
+          cam.last = null;
+          cam.stable = 0;
+          svg.classList.remove('on', 'stable');
+          say('Cadrez tout le document, sur un fond plus sombre que lui.');
+        }
+      }
+      cam.timer = setTimeout(tick, 110);
+    };
+    say('Cadrez tout le document, sur un fond plus sombre que lui.');
+    tick();
+
+    function shoot() {
+      if (st.cam !== cam || !video.videoWidth) return;
+      clearTimeout(cam.timer);
+      root.querySelector('.cam-flash')?.classList.add('go');
+      const k = Math.min(1, MAX_SIDE / Math.max(video.videoWidth, video.videoHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(video.videoWidth * k);
+      canvas.height = Math.round(video.videoHeight * k);
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const img = { width: data.width, height: data.height, data: data.data };
+      const quad = liveQuad(img) ?? cam.quad;
+      stopCam();
+      useImage(img, canvas, quad);
+    }
+    cam.shoot = shoot;
+  }
+
+  function useImage(img, canvas, quad) {
+    st.current = {
+      img,
+      preview: previewOf(canvas),
+      autoCorners: quad ? quad.map((p) => ({ ...p })) : null,
+      autoFound: !!quad,
+      corners: quad ? quad.map((p) => ({ ...p })) : DEFAULT_CORNERS.map((p) => ({ ...p })),
+      mode: 'document',
+      rotation: 0,
+      step: 'adjust',
+    };
+    st.current.preview.className = 'scan-photo';
+    adjust();
+  }
+
   async function onFile(file) {
     if (!file) return;
     setBusy(true);
@@ -337,6 +536,13 @@ export function openScanner({ onDone, toast }) {
 
   root.addEventListener('change', (e) => {
     if (e.target.dataset.s === 'file') onFile(e.target.files[0]);
+    if (e.target.dataset.s === 'autoshot') {
+      autoShot = e.target.checked;
+      try {
+        localStorage.setItem(AUTO_KEY, autoShot ? '1' : '0');
+      } catch {}
+      if (st.cam) st.cam.stable = 0;
+    }
   });
 
   root.addEventListener('click', async (e) => {
@@ -355,6 +561,12 @@ export function openScanner({ onDone, toast }) {
           st.current = null;
           home();
         }
+        break;
+      case 'live':
+        camera();
+        break;
+      case 'shoot':
+        st.cam?.shoot?.();
         break;
       case 'remove':
         URL.revokeObjectURL(st.pages[Number(el.dataset.i)].url);
