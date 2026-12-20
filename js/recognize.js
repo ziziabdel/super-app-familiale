@@ -274,10 +274,19 @@ const OTHER_KEYWORDS = [
   ['Bulletin de salaire', 'Travail et carrière', /BULLETIN DE (PAIE|SALAIRE)/],
   ['Facture', 'Achats et garanties', /\bFACTURE\b/],
   ['Contrat', 'Contrats et abonnements', /\bCONTRAT\b/],
-  ['Attestation d’assurance', 'Assurances et protection sociale', /ATTESTATION D.?ASSURANCE|ASSURANCE HABITATION|RESPONSABILITE CIVILE/],
+  ['Attestation d’assurance', 'Assurances et protection sociale', /ATTESTATION D.?ASSURANCE|RESPONSABILITE CIVILE/],
   ['Carte grise', 'Véhicules', /CERTIFICAT D.?IMMATRICULATION|CARTE GRISE/],
-  ['Quittance de loyer', 'Logement et propriété', /QUITTANCE DE LOYER|\bBAIL\b/],
   ['Attestation de droits', 'Assurances et protection sociale', /ASSURANCE MALADIE|ATTESTATION DE DROITS/],
+];
+
+// Documents du logement : rangés dans l'espace « Maison ». La quittance passe avant le bail
+// (elle le cite), l'assurance habitation avant les autres attestations.
+const HOME_KEYWORDS = [
+  ['quittance', 'Quittance de loyer', /QUITTANCE DE LOYER|QUITTANCE\b.{0,40}\bLOYER/],
+  ['propriete', 'Titre de propriété', /TITRE DE PROPRIETE|ACTE DE VENTE|ATTESTATION DE PROPRIETE|ATTESTATION NOTARIEE|ACTE AUTHENTIQUE DE VENTE/],
+  ['bail', 'Bail de location', /CONTRAT DE LOCATION|BAIL D.?HABITATION|\bBAIL\b.{0,60}\b(?:LOCATAIRE|BAILLEUR|LOGEMENT)|\b(?:LOCATAIRE|BAILLEUR)\b.{0,200}\bBAIL\b/s],
+  ['assurance_hab', 'Assurance habitation', /ASSURANCE HABITATION|MULTIRISQUE HABITATION|MULTI.RISQUES? HABITATION|ASSURANCE DE L.?HABITATION/],
+  ['taxe', 'Taxe foncière', /TAXE FONCIERE|TAXES? FONCIERES|TAXE D.?HABITATION/],
 ];
 
 const DATE_RE = /(\d{1,2})\s?[./ -]\s?(\d{1,2})\s?[./ -]\s?((?:19|20)\d{2})/;
@@ -783,6 +792,26 @@ export function analyzeTexts(texts, members = []) {
       expiryDate: mrz.expiryDate,
       issueDate,
       ownerId: matchMember(members, { givenNames: mrz.givenNames, surname: mrz.surname }),
+    };
+  }
+
+  // Documents du logement (bail, quittance, titre de propriété, assurance, taxe foncière).
+  const home = HOME_KEYWORDS.find(([, , re]) => re.test(T));
+  if (home) {
+    const L = labelledDates(T);
+    const birth = L.birth[0] ?? '';
+    return {
+      type: home[0],
+      module: 'maison',
+      confidence: 'probable',
+      source: 'texte',
+      titleHint: home[0] === 'taxe' && /TAXE D.?HABITATION/.test(T) && !/TAXE FONCIERE/.test(T) ? 'Taxe d’habitation' : home[1],
+      number: '',
+      issuer: '',
+      holderName: '',
+      issueDate: documentDate(T, birth),
+      expiryDate: '',
+      ownerId: null,
     };
   }
 

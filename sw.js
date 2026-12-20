@@ -1,7 +1,7 @@
 // Service worker : l'app fonctionne hors ligne. Il ne met en cache que les
 // fichiers de l'application, jamais les données du coffre (qui restent dans IndexedDB).
 
-const CACHE = 'coffre-v18';
+const CACHE = 'coffre-v19';
 const ASSETS = [
   './',
   'index.html',
@@ -18,6 +18,7 @@ const ASSETS = [
   'js/ocr.js',
   'js/pdfread.js',
   'js/dupes.js',
+  'js/home.js',
   'manifest.webmanifest',
   'icons/icon.svg',
   'icons/icon-192.png',

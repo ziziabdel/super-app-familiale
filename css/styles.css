@@ -654,3 +654,48 @@ textarea { font-size: max(16px, 1rem) !important; }
 .cam-auto input { width: 22px; height: 22px; accent-color: #d8b77c; }
 .cam-native { position: relative; flex: 1; max-width: 9.5rem; }
 .scan-bottom:has(.cam-shutter) { flex-wrap: nowrap; align-items: center; justify-content: space-between; }
+/* Espace Maison */
+.home-card { padding: 0.75rem 0.85rem; }
+.home-link { flex: 1; min-width: 0; display: flex; align-items: center; gap: 0.8rem; color: inherit; text-decoration: none; }
+.home-qr-btn svg { width: 16px; height: 16px; }
+.home-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin: 0 0 1rem; }
+.home-head > div { display: flex; flex-direction: column; min-width: 0; }
+.home-head strong { font: 600 1.1rem/1.3 var(--serif); }
+.home-head small { color: var(--muted); font-size: 0.85rem; }
+.home-adds { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.55rem; }
+@media (min-width: 700px) { .home-adds { grid-template-columns: repeat(6, 1fr); } }
+.home-add { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.35rem; min-height: 78px; padding: 0.6rem 0.3rem; border-radius: 14px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; font-size: 0.84rem; font-weight: 620; text-align: center; box-shadow: var(--shadow); }
+.home-add svg { color: var(--primary); }
+.home-add:active { transform: scale(0.97); }
+.form-group { display: contents; }
+.wifi-scan { padding: 0.8rem; border-radius: 14px; background: var(--primary-soft); border: 1px solid color-mix(in srgb, var(--primary) 25%, var(--border)); }
+.wifi-scan > p { display: flex; gap: 0.5rem; align-items: flex-start; margin: 0 0 0.7rem; font-size: 0.9rem; }
+.wifi-scan > p svg { flex-shrink: 0; color: var(--primary); }
+.wifi-scan-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.wifi-scan-msg { margin: 0.7rem 0 0; padding: 0.55rem 0.7rem; border-radius: 10px; background: var(--surface); font-size: 0.88rem; }
+.wifi-scan-msg.ok { background: var(--good-soft); color: var(--good); }
+.wifi-scan-msg.warn { background: var(--gold-soft); color: var(--text); }
+.wifi-scan-msg.bad { background: color-mix(in srgb, var(--bad) 12%, var(--surface)); color: var(--text); }
+.wifi-scan-msg[hidden] { display: none; }
+.warranty { display: flex; align-items: flex-end; gap: 0.5rem; }
+.warranty label { flex: 1; }
+.warranty .btn { min-height: 48px; white-space: nowrap; }
+.secret { display: flex; align-items: center; gap: 0.3rem; }
+.secret-value { font-family: ui-monospace, Menlo, monospace; letter-spacing: 0.04em; word-break: break-all; flex: 1; }
+.detail dd a { display: inline-flex; align-items: center; gap: 0.35rem; }
+.detail dd a svg { width: 18px; height: 18px; }
+.detail > .btn.big { width: 100%; margin: 0.2rem 0 0.4rem; }
+.hint.center { text-align: center; }
+/* Code QR du Wi-Fi en plein écran : fond blanc, lisible par un autre téléphone */
+.qr-view { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 1rem; background: rgba(8, 12, 10, 0.7); overflow: auto; }
+.qr-card { width: min(100%, 420px); background: #fff; color: #111; border-radius: 22px; padding: 1.2rem 1.2rem calc(1.2rem + env(safe-area-inset-bottom)); text-align: center; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35); }
+.qr-kicker { display: inline-flex; align-items: center; gap: 0.4rem; margin: 0 0 0.6rem; font-weight: 700; color: #0f5a43; }
+.qr-code svg { display: block; width: 100%; height: auto; max-width: 340px; margin: 0 auto; }
+.qr-help { margin: 0.6rem 0 0.9rem; font-size: 0.92rem; color: #444; }
+.qr-facts { display: grid; grid-template-columns: auto 1fr; gap: 0.35rem 0.75rem; text-align: left; margin: 0 0 1rem; padding: 0.75rem; border-radius: 12px; background: #f4f4f2; }
+.qr-facts dt { color: #555; font-size: 0.85rem; }
+.qr-facts dd { margin: 0; font-weight: 650; word-break: break-all; }
+.qr-pw { font-family: ui-monospace, Menlo, monospace; }
+.qr-card .btn.big { width: 100%; }
+.wifi-scan .btn, .warranty .btn { flex-direction: row; font-size: 0.95rem; }
+.home-adds + .manual-link { margin-top: 0.9rem; }

@@ -16,6 +16,14 @@ Cahier des charges : https://claude.ai/artifact/8nLBpP7kMxvViYj1exTLhm
 - Voir le fichier avant de valider : à l'import, toucher la vignette ou « Voir le fichier pour vérifier » ouvre la photo, les pages du scan ou du PDF en plein écran, avec zoom (pincer, double toucher, boutons − / +) et le rappel des informations lues (« non trouvé » pour ce qui manque). Pas d'aperçu pour Word ou Excel : l'app le dit et propose « Enregistrer » pour l'ouvrir avec une autre application.
 - Doublons : à l'import, un document déjà dans le coffre (ou deux fois dans la même liste) est signalé et décoché, avec un lien vers le document existant ; on peut l'importer quand même. Repérés : même fichier (empreinte SHA-256), même pièce d'identité (type + numéro), même papier repris en photo (texte presque identique et même date), même document de santé (type, date, médecin). Empreinte et signature du texte sont enregistrées dans la fiche, donc chiffrées. Deux ordonnances du même médecin à des dates différentes ne sont pas confondues.
 - Lecture améliorée, mesurée sur 14 photos de téléphone réalistes (flou, ombre, perspective, photo réduite par une messagerie) : 62 informations justes sur 62, contre 30 sur 41 avant sur la première série. Photos lues en 2600 px au lieu de 2000 (moins de mots perdus) ; médecin auteur préféré au chef de service ; spécialité du prescripteur ; ordonnances sans le mot « ordonnance » (kiné, infirmier) ; « Enfant : » ; permis (rubriques 1 et 2) ; bande MRZ corrigée par les chiffres de contrôle (4 lu A, caractère en trop) ; un nom de famille commun ne suffit plus à attribuer un document à un membre.
+- Espace « Maison » (accueil › Maison), plusieurs logements (résidence principale, maison de vacances…, avec pastilles pour passer de l'un à l'autre) :
+  - Wi-Fi : « Scanner l'étiquette de la box » lit le code QR collé sous la box (nom du réseau, mot de passe, sécurité). Sans code QR, le texte de l'étiquette est lu (« SSID : … », « Clé WPA : … ») avec un avertissement de vérifier chaque caractère. Un code QR qui n'est pas du Wi-Fi est refusé avec explication. « Afficher le code QR » le présente en plein écran : un invité le scanne avec l'appareil photo de son téléphone pour se connecter. Visible par tout le foyer par défaut.
+  - Codes d'accès (digicode, portail, alarme, garage, boîte aux lettres, cadenas) : réservés aux parents par défaut, masqués, avec œil et copie.
+  - Compteurs et abonnements (électricité / PDL, gaz / PCE, eau, box, mobile : fournisseur, n° de contrat, service client, fin d'engagement).
+  - Appareils et garanties : achat, fin de garantie (« +2 ans après l'achat »), rappel avant échéance, photo de la facture.
+  - Contacts (artisans, syndic, gardien) avec appel et e-mail en un toucher.
+  - Documents du logement : bail, quittance de loyer, titre de propriété, assurance habitation, taxe foncière ou d'habitation, reconnus à l'import et rangés dans le logement choisi.
+  - La recherche trouve le nom du réseau, jamais un mot de passe ni un code. Tout est chiffré comme le reste du coffre. Codes QR lus avec jsQR (Apache 2.0) et fabriqués avec qrcode-generator (MIT), dans `vendor/qr`.
 - Scanner avec viseur en direct : « Scanner avec la caméra » filme le document ; un cadre suit ses bords pendant la visée (doré quand il est trouvé, vert quand il est stable) et la photo se prend toute seule après environ une seconde sans bouger (« Prise auto », retenu d'une fois sur l'autre ; sinon le déclencheur). Les bords trouvés sont repris pour l'écran « Ajuster les bords ». Caméra refusée ou absente : message clair, et l'appareil photo du téléphone prend le relais (toujours proposé, en meilleure définition). Détection faite sur l'appareil, sur une image réduite à 480 px environ 9 fois par seconde.
 - Validation un par un : chaque fiche de l'import a son bouton « Enregistrer ce document » (les autres restent à valider), et le mode « Un par un » affiche un seul document à la fois (« Document 2 sur 5 », flèches ‹ ›) avec « Enregistrer et suivant » et « Ne pas importer ». « Tout enregistrer » reste possible dans les deux modes.
 - Dates : la date de naissance n'est plus prise pour la date du document (ni l'inverse). Lecture ligne par ligne : un libellé prend la date qui le suit ; des libellés en colonnes (« Date de naissance   Date de prélèvement ») prennent dans l'ordre les dates de la ligne suivante, et « Date de délivrance / Date of issue » compte pour une seule colonne. Libellés reconnus en plus : DDN, D.N., « Date naiss. », « Naissance », « Née Ie » mal lu, Date of birth, « Date d'expir. ». Une date seule sur la ligne du patient (« Mme X 02/05/1958 ») est sa naissance ; sans libellé, la date du document est la plus récente. Contrôles : jamais délivré avant la naissance, expiration après délivrance, naissance et date inversées si elles sont dans le mauvais ordre. Permis : rubrique 3 (naissance) distincte de 4a.
@@ -70,13 +78,14 @@ Pensez à télécharger régulièrement une sauvegarde (Réglages, puis Sauvegar
 ## Tests
 
 ```
-node --test tests/unit.test.mjs tests/scan.test.mjs tests/recognize.test.mjs tests/dupes.test.mjs   # chiffrement, dates, scanner, reconnaissance, doublons
+node --test tests/unit.test.mjs tests/scan.test.mjs tests/recognize.test.mjs tests/dupes.test.mjs tests/home.test.mjs   # chiffrement, dates, scanner, reconnaissance, doublons, Wi-Fi
 node tests/e2e.cjs                                    # parcours complet dans un navigateur (Playwright)
 node tests/e2e-scan.cjs                               # scanner : photo de biais → PDF de 2 pages ; viseur en direct (fausse caméra)
 node tests/e2e-fichiers.cjs                           # import, visionneuse, enregistrement et téléchargement
 node tests/e2e-reconnaissance.cjs                     # faux passeport et permis : lecture et pré-remplissage
 node tests/e2e-import.cjs                             # import groupé : photos, PDF, Word, scan → 4 documents ; un par un ; dates
 node tests/e2e-sante.cjs                              # ordonnance de travers, analyses de côté → Santé, parents ajoutés, doublons
+node tests/e2e-maison.cjs                             # étiquette de box → Wi-Fi, code QR, digicode, garantie, 2 logements, quittance
 npm test                                              # tout
 ```
 
@@ -97,6 +106,7 @@ Le test de bout en bout vérifie : création du coffre, ajout d'un membre, ajout
 | `js/scan.js` | Calculs du scanner : bords, redressement, ombres, PDF |
 | `js/recognize.js` | Reconnaissance : bande MRZ, mots-clés, dates, titulaire |
 | `js/dupes.js` | Doublons : empreinte du fichier, signature du texte, comparaison |
+| `js/home.js` | Maison : codes QR Wi-Fi (lecture, fabrication), étiquette de box |
 | `js/ocr.js` | Lecture du texte des images, sur l'appareil |
 | `vendor/tesseract/` | Moteur OCR Tesseract.js 7 (Apache 2.0) et modèle français |
 | `js/pdfread.js` | Lecture des PDF : texte, rendu des pages scannées, miniature |

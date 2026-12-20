@@ -1,6 +1,7 @@
 import * as C from './crypto.js';
 import * as S from './store.js';
-import { MODULES, ID_TYPES, HEALTH_TYPES, ROLES, RELATIONS, BUILTIN_GROUPS, typeLabel, roleLabel, relationLabel, moduleOfType, SPECIALTIES, specialtyLabel } from './modules.js';
+import { MODULES, ID_TYPES, HEALTH_TYPES, HOME_TYPES, HOME_SECTIONS, CODE_KINDS, ENERGIES, homeTypeOf, ROLES, RELATIONS, BUILTIN_GROUPS, typeLabel, roleLabel, relationLabel, moduleOfType, SPECIALTIES, specialtyLabel } from './modules.js';
+import { parseWifi, parseWifiLabel, wifiString, qrSvg, decodeQrFromImage, SECURITY_LABELS } from './home.js';
 import { expiryStatus, describeExpiry, formatDateFR, todayISO } from './dates.js';
 import { openScanner } from './scanner.js';
 import { analyzeTexts } from './recognize.js';
@@ -29,6 +30,8 @@ const state = {
   members: new Map(),
   groups: new Map(),
   docs: new Map(),
+  homes: new Map(), // logements (espace Maison)
+  homeId: '', // logement affiché dans l'espace Maison
   viewAs: '',
   lastActivity: Date.now(),
   urls: [],
@@ -134,12 +137,20 @@ const ICON = {
   sparkle: svg('<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/>'),
   chev: svg('<path d="m9 5 7 7-7 7"/>'),
   download: svg('<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/>'),
+  wifi: svg('<path d="M2.5 9a14 14 0 0 1 19 0M5.5 12.3a9.5 9.5 0 0 1 13 0M8.6 15.5a5 5 0 0 1 6.8 0"/><circle cx="12" cy="19" r="1.2" fill="currentColor"/>'),
+  key: svg('<circle cx="8" cy="14" r="4"/><path d="M11 11l9-9M16.5 5.5l2.5 2.5M14 8l2 2"/>'),
+  bolt: svg('<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>'),
+  plug: svg('<rect x="4" y="3" width="16" height="12" rx="2"/><path d="M8 19h8M12 15v4M8 9h.01M12 9h4"/>'),
+  phone: svg('<path d="M5 3h4l2 5-2.5 1.5a11 11 0 0 0 6 6L16 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 5a2 2 0 0 1 2-2z"/>'),
+  qr: svg('<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4v-3"/>'),
+  copy: svg('<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>'),
+  mail: svg('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>'),
 };
 
 // ---------- Données ----------
 
 function collection(kind) {
-  return { member: state.members, group: state.groups, doc: state.docs }[kind] ?? null;
+  return { member: state.members, group: state.groups, doc: state.docs, home: state.homes }[kind] ?? null;
 }
 
 async function save(obj) {
@@ -159,6 +170,7 @@ async function loadAll() {
   state.members.clear();
   state.groups.clear();
   state.docs.clear();
+  state.homes.clear();
   state.settings = null;
   for (const rec of await S.allRecords()) {
     const obj = await C.decryptJSON(state.dek, rec.iv, rec.ct);
@@ -173,6 +185,8 @@ function lock(message) {
   state.members.clear();
   state.groups.clear();
   state.docs.clear();
+  state.homes.clear();
+  state.homeId = '';
   state.viewAs = '';
   revokeUrls();
   // replaceState ne déclenche pas « hashchange » : un seul affichage, rien n'est effacé.
@@ -193,14 +207,28 @@ const groups = () => {
 };
 const memberName = (id) => state.members.get(id)?.name ?? 'Inconnu';
 const groupName = (id) => state.groups.get(id)?.name ?? 'Moi seul';
-const moduleIcon = (id) => (id === 'sante' ? ICON.health : ICON.id);
+const moduleIcon = (id) => (id === 'sante' ? ICON.health : id === 'maison' ? ICON.home : ICON.id);
 const isHealth = (type) => moduleOfType(type) === 'sante';
+const isHome = (type) => moduleOfType(type) === 'maison';
+const adminId = () => members().find((m) => m.role === 'admin')?.id ?? members()[0]?.id;
+const homes = () => [...state.homes.values()].sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.name.localeCompare(b.name, 'fr'));
+const homeName = (id) => state.homes.get(id)?.name ?? homes()[0]?.name ?? 'Logement';
+// Logement d'un élément : celui choisi, ou le premier si le sien a été supprimé.
+const homeOf = (doc) => (state.homes.has(doc.homeId) ? doc.homeId : homes()[0]?.id);
+
+// Premier passage dans l'espace Maison : un logement « Résidence principale » est créé.
+async function ensureHome() {
+  if (state.homes.size) return homes()[0].id;
+  const h = { id: uid(), kind: 'home', name: 'Résidence principale', address: '', createdAt: new Date().toISOString() };
+  await save(h);
+  return h.id;
+}
 const NEW_PERSON = '__new';
 
 // Liste des types, rangés par espace : le type choisi décide de l'espace du document.
 function typeOptions(selected) {
   const opts = (list) => list.map((t) => `<option value="${esc(t.id)}" ${t.id === selected ? 'selected' : ''}>${esc(t.label)}</option>`).join('');
-  return `<optgroup label="Identité et papiers">${opts(ID_TYPES)}</optgroup><optgroup label="Santé">${opts(HEALTH_TYPES)}</optgroup>`;
+  return `<optgroup label="Identité et papiers">${opts(ID_TYPES)}</optgroup><optgroup label="Santé">${opts(HEALTH_TYPES)}</optgroup><optgroup label="Maison">${opts(HOME_TYPES.filter((t) => t.doc))}</optgroup>`;
 }
 
 // Choix de la personne concernée, avec la possibilité d'en ajouter une nouvelle au foyer.
@@ -289,6 +317,7 @@ function avatar(member) {
 }
 
 function docCard(doc) {
+  if (doc.module === 'maison') return homeCard(doc, { withHome: state.homes.size > 1 });
   return `<a class="card doc-card" href="#/doc/${esc(doc.id)}">
     <span class="doc-icon">${doc.module === 'sante' ? ICON.health : ICON.file}</span>
     <span class="doc-main"><strong>${esc(docTitle(doc))}</strong><small>${[memberName(doc.ownerId), doc.module === 'sante' ? specialtyLabel(doc.specialty) || formatDateFR(doc.issueDate) : groupName(doc.visibility)].filter(Boolean).map(esc).join(' · ')}</small></span>
@@ -300,17 +329,20 @@ function searchDocs(query) {
   const q = norm(query).trim();
   if (!q) return [];
   return [...state.docs.values()].filter((doc) =>
-    norm([docTitle(doc), typeLabel(doc.type), specialtyLabel(doc.specialty), doc.number, doc.issuer, doc.notes, memberName(doc.ownerId)].join(' ')).includes(q),
+    norm([docTitle(doc), typeLabel(doc.type), specialtyLabel(doc.specialty), doc.number, doc.issuer, doc.notes, memberName(doc.ownerId), ...homeSearchText(doc)].join(' ')).includes(q),
   );
 }
 
 // ---------- Mise en page ----------
 
+// Écran de l'espace Maison (pour ne pas allumer « Papiers » dans la barre du bas).
+const inMaison = (route) => route.startsWith('#/module/maison') || route.startsWith('#/maison') || state.docs.get(route.split('/')[2]?.split('?')[0])?.module === 'maison';
+
 function shell(title, content, { back } = {}) {
   const route = location.hash || '#/';
   const nav = [
     { href: '#/', label: 'Accueil', icon: ICON.home, active: route === '#/' || route === '#' },
-    { href: '#/module/identite', label: 'Papiers', icon: ICON.id, active: route.startsWith('#/module') || route.startsWith('#/doc') },
+    { href: '#/module/identite', label: 'Papiers', icon: ICON.id, active: (route.startsWith('#/module') || route.startsWith('#/doc')) && !inMaison(route) },
     { href: '#/foyer', label: 'Foyer', icon: ICON.users, active: route.startsWith('#/foyer') },
     { href: '#/reglages', label: 'Réglages', icon: ICON.settings, active: route.startsWith('#/reglages') },
   ];
@@ -1384,6 +1416,7 @@ function importDefaults(item) {
     issueDate: r?.issueDate ?? '',
     expiryDate: r?.expiryDate ?? '',
     title: r?.titleHint ?? (r ? '' : base.slice(0, 80)),
+    homeId: state.homes.has(state.homeId) ? state.homeId : (homes()[0]?.id ?? ''),
   };
   // Choix déjà fait pour ce nom sur un autre document de l'import : on l'applique.
   const d = importer.decisions.get(readNameKey(item));
@@ -1442,6 +1475,16 @@ function importSummary(item) {
   const f = item.fields;
   if (item.status !== 'done' || !f) return '';
   const health = isHealth(f.type);
+  if (isHome(f.type)) {
+    return [
+      ['Type', typeLabel(f.type)],
+      ['Logement', f.homeId ? homeName(f.homeId) : 'Résidence principale'],
+      ['Date', formatDateFR(f.issueDate)],
+      ['Organisme', f.issuer],
+    ]
+      .map(([k, v]) => `<span class="viewer-fact${v ? '' : ' empty'}"><small>${esc(k)}</small>${esc(v || 'non trouvé')}</span>`)
+      .join('');
+  }
   const person =
     f.ownerId === NEW_PERSON
       ? `${f.newName || 'Nouvelle personne'} (à ajouter au foyer)`
@@ -1513,12 +1556,21 @@ function importReason(item) {
   if (!item.result) return box('warn', 'Du texte a été lu, mais je n’ai pas reconnu le type de document. Choisissez-le dans la liste « Type » et complétez les informations.', retry + rescan);
   const r = item.result;
   const missing = [];
-  if (!r.ownerId && !r.holderName) missing.push('la personne concernée');
+  if (!r.ownerId && !r.holderName && r.module !== 'maison') missing.push('la personne concernée');
   if (r.module === 'sante' && !r.issueDate) missing.push('la date du document');
   if (r.module === 'sante' && !r.issuer) missing.push('le médecin ou l’établissement');
   if (r.module !== 'sante' && ['cni', 'passeport', 'permis', 'sejour'].includes(r.type) && !r.expiryDate) missing.push('la date d’expiration');
   if (missing.length) return box('warn', `Lu en partie : je n’ai pas trouvé ${missing.join(', ')}. Complétez ci-dessous, ou relancez l’analyse avec une meilleure photo.`, rescan + replace);
   return '';
+}
+
+// Logement d'un document de la maison importé (créé à l'enregistrement s'il n'y en a pas).
+function homeSelect(f) {
+  const list = homes();
+  const opts = list.length
+    ? list.map((h) => `<option value="${esc(h.id)}" ${h.id === f.homeId ? 'selected' : ''}>${esc(h.name)}</option>`).join('')
+    : '<option value="">Résidence principale</option>';
+  return `<label>Logement<select data-f="homeId">${opts}</select></label>`;
 }
 
 function importCard(item, i) {
@@ -1542,10 +1594,13 @@ function importCard(item, i) {
         ? `<div class="imp-fields">
       <label>Type<select data-f="type">${typeOptions(f.type)}</select></label>
       ${isHealth(f.type) ? `<label>Spécialité<select data-f="specialty">${specialtyOpts}</select></label>` : ''}
-      ${f.proposal === 'ask' ? personProposal(f.newName, 'data-imp-person') : ''}
-      <div class="imp-person">${personField('data-f', f)}</div>
+      ${f.proposal === 'ask' && !isHome(f.type) ? personProposal(f.newName, 'data-imp-person') : ''}
+      <div class="imp-person">${isHome(f.type) ? homeSelect(f) : personField('data-f', f)}</div>
       ${
-        isHealth(f.type)
+        isHome(f.type)
+          ? `<label>Date du document<input data-f="issueDate" type="date" value="${esc(f.issueDate)}"></label>
+      <label>Organisme, notaire, bailleur…<input data-f="issuer" value="${esc(f.issuer)}" maxlength="80" placeholder="Facultatif"></label>`
+          : isHealth(f.type)
           ? `<label>Date du document<input data-f="issueDate" type="date" value="${esc(f.issueDate)}"></label>
       <label>Médecin ou établissement<input data-f="issuer" value="${esc(f.issuer)}" maxlength="80" placeholder="Facultatif"></label>`
           : `<label>Numéro<input data-f="number" value="${esc(f.number)}" maxlength="60" autocomplete="off"></label>
@@ -1862,7 +1917,7 @@ function viewImport(params) {
     toast(`${n} document${n > 1 ? 's enregistrés' : ' enregistré'}${extra}.`, 'success');
     go(mods.size === 1 ? `#/module/${[...mods][0]}` : '#/');
   };
-  const missingPerson = (x) => x.fields.ownerId === NEW_PERSON && (!x.fields.newName.trim() || !x.fields.newRelation);
+  const missingPerson = (x) => !isHome(x.fields.type) && x.fields.ownerId === NEW_PERSON && (!x.fields.newName.trim() || !x.fields.newRelation);
   const askPerson = (x) => {
     document.getElementById(`imp-${x.id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     toast(`« ${x.file.name} » : indiquez le nom et le lien de parenté de la personne concernée.`, 'error');
@@ -1873,7 +1928,8 @@ function viewImport(params) {
       : { ...(await prepareBytes(item.file)), sha: item.sha };
     const meta = await encryptAndStore(prepared);
     const f = item.fields;
-    const ownerId = f.ownerId === NEW_PERSON ? await ensureMember(f.newName, f.newRelation) : f.ownerId;
+    const home = isHome(f.type);
+    const ownerId = home ? adminId() : f.ownerId === NEW_PERSON ? await ensureMember(f.newName, f.newRelation) : f.ownerId;
     const health = isHealth(f.type);
     importer.modules.add(moduleOfType(f.type));
     await save({
@@ -1893,6 +1949,7 @@ function viewImport(params) {
       notes: '',
       files: [meta],
       ...(item.sig && { sig: item.sig }),
+      ...(home && { homeId: state.homes.has(f.homeId) ? f.homeId : await ensureHome() }),
     });
     importer.items = importer.items.filter((x) => x !== item);
     if (item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
@@ -1984,6 +2041,547 @@ function viewImport(params) {
     history.replaceState(null, '', '#/import');
     setTimeout(scan, 0);
   }
+}
+
+// ---------- Espace Maison ----------
+// Wi-Fi (code QR), codes d'accès, compteurs et abonnements, appareils et garanties,
+// contacts et documents du logement. Chaque élément est un document chiffré comme les
+// autres (module « maison »), rattaché à un logement ; ses informations propres sont dans « extra ».
+
+const HOME_ICONS = { wifi: 'wifi', codes: 'key', compteurs: 'bolt', appareils: 'plug', contacts: 'phone', documents: 'file' };
+const homeIcon = (type) => ICON[HOME_ICONS[homeTypeOf(type)?.section] ?? 'home'];
+const codeKindLabel = (id) => CODE_KINDS.find((k) => k.id === id)?.label ?? '';
+const energyOf = (id) => ENERGIES.find((e) => e.id === id);
+const MASK = '•••••••';
+
+// Textes cherchables (jamais les mots de passe ni les codes).
+function homeSearchText(doc) {
+  if (doc.module !== 'maison') return [];
+  const x = doc.extra ?? {};
+  return [x.ssid, x.model, x.trade, x.phone, x.email, x.meter, codeKindLabel(x.codeKind), energyOf(x.energy)?.label, homeName(homeOf(doc))];
+}
+
+// Ligne de détail d'une carte Maison.
+function homeLine(doc) {
+  const x = doc.extra ?? {};
+  switch (doc.type) {
+    case 'wifi':
+      return [x.security === 'nopass' ? 'Sans mot de passe' : 'Wi-Fi', groupName(doc.visibility)];
+    case 'code':
+      return [codeKindLabel(x.codeKind), MASK];
+    case 'compteur':
+      return [energyOf(x.energy)?.label, doc.issuer];
+    case 'abonnement':
+      return [doc.issuer, x.phone];
+    case 'appareil':
+      return [x.model, doc.expiryDate ? '' : formatDateFR(doc.issueDate) && `Acheté le ${formatDateFR(doc.issueDate)}`];
+    case 'artisan':
+      return [x.trade, x.phone];
+    default:
+      return [typeLabel(doc.type), formatDateFR(doc.issueDate)];
+  }
+}
+
+function homeCard(doc, { withHome = false } = {}) {
+  const line = [...homeLine(doc), withHome ? homeName(homeOf(doc)) : ''].filter(Boolean);
+  const qr = doc.type === 'wifi' && doc.extra?.ssid ? `<button type="button" class="btn small home-qr-btn" data-qr="${esc(doc.id)}">${ICON.qr}<span>Code QR</span></button>` : '';
+  const badgeHtml = doc.expiryDate ? badge(docStatus(doc)) : '';
+  return `<div class="card doc-card home-card">
+    <a class="home-link" href="#/doc/${esc(doc.id)}"><span class="doc-icon">${homeIcon(doc.type)}</span>
+      <span class="doc-main"><strong>${esc(docTitle(doc))}</strong><small>${line.map(esc).join(' · ')}</small></span></a>
+    ${badgeHtml}${qr}
+  </div>`;
+}
+
+function homeTitle(type, x, title) {
+  if (title) return title;
+  if (type === 'wifi') return x.ssid || 'Wi-Fi';
+  if (type === 'code') return codeKindLabel(x.codeKind) || 'Code';
+  if (type === 'compteur') return energyOf(x.energy)?.label ?? 'Compteur';
+  return '';
+}
+
+// Code QR du Wi-Fi en plein écran : un invité le scanne avec l'appareil photo de son téléphone.
+async function showWifiQr(doc) {
+  const x = doc.extra ?? {};
+  const svgCode = await qrSvg(wifiString(x), { label: `Code QR du Wi-Fi ${x.ssid}` });
+  const box = document.createElement('div');
+  box.className = 'qr-view';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', 'true');
+  box.setAttribute('aria-label', 'Code QR du Wi-Fi');
+  box.innerHTML = `<div class="qr-card">
+      <p class="qr-kicker">${ICON.wifi}<span>Wi-Fi</span></p>
+      <div class="qr-code">${svgCode}</div>
+      <p class="qr-help">Scannez avec l’appareil photo du téléphone pour vous connecter.</p>
+      <dl class="qr-facts"><dt>Réseau</dt><dd>${esc(x.ssid)}</dd>${x.password ? `<dt>Mot de passe</dt><dd class="qr-pw">${esc(x.password)}</dd>` : ''}</dl>
+      <button type="button" class="btn primary big" data-qr-close>Fermer</button>
+    </div>`;
+  document.body.append(box);
+  document.body.classList.add('no-scroll');
+  const close = () => {
+    box.remove();
+    document.body.classList.remove('no-scroll');
+    removeEventListener('hashchange', close);
+  };
+  box.addEventListener('click', (e) => {
+    if (e.target === box || e.target.closest('[data-qr-close]')) close();
+  });
+  addEventListener('hashchange', close);
+  box.querySelector('[data-qr-close]').focus();
+}
+
+async function copyText(text, what) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(`${what} copié.`, 'success');
+  } catch {
+    toast('Copie impossible sur ce navigateur : affichez-le et recopiez-le.', 'error');
+  }
+}
+
+function viewMaison() {
+  if (!state.homes.size) {
+    ensureHome().then(render);
+    return;
+  }
+  const list = homes();
+  const home = list.find((h) => h.id === state.homeId) ?? list[0];
+  state.homeId = home.id;
+  const items = [...state.docs.values()].filter((d) => d.module === 'maison' && homeOf(d) === home.id);
+  const add = (type, icon, label) => `<a class="home-add" href="#/maison/new?type=${type}&home=${esc(home.id)}">${ICON[icon]}<span>${label}</span></a>`;
+  const chips =
+    list.length > 1
+      ? `<div class="chips" role="group" aria-label="Logement">${list
+          .map((h) => `<button type="button" class="chip ${h.id === home.id ? 'on' : ''}" data-home="${esc(h.id)}" aria-pressed="${h.id === home.id}">${esc(h.name)}</button>`)
+          .join('')}</div>`
+      : '';
+  const sections = HOME_SECTIONS.map((sec) => {
+    const docs = items
+      .filter((d) => homeTypeOf(d.type)?.section === sec.id)
+      .sort((a, b) => docTitle(a).localeCompare(docTitle(b), 'fr'));
+    return docs.length ? `<section><h2>${esc(sec.label)} <span class="count-pill">${docs.length}</span></h2><div class="list">${docs.map((d) => homeCard(d)).join('')}</div></section>` : '';
+  }).join('');
+  shell(
+    'Maison',
+    `
+    ${chips}
+    <div class="home-head">
+      <div><strong>${esc(home.name)}</strong>${home.address ? `<small>${esc(home.address)}</small>` : ''}</div>
+      <a class="btn small" href="#/maison/logements">${list.length > 1 ? 'Gérer les logements' : 'Renommer, ajouter un logement'}</a>
+    </div>
+    <section>
+      <h2>Ajouter</h2>
+      <div class="home-adds">
+        ${add('wifi', 'wifi', 'Wi-Fi')}
+        ${add('code', 'key', 'Code d’accès')}
+        ${add('compteur', 'bolt', 'Compteur')}
+        ${add('abonnement', 'phone', 'Abonnement')}
+        ${add('appareil', 'plug', 'Appareil')}
+        ${add('artisan', 'users', 'Contact')}
+      </div>
+      <p class="manual-link left"><a href="#/import">Importer un document du logement</a> (bail, titre de propriété, assurance, taxe foncière…) · <a href="#/maison/new?type=maison_autre&home=${esc(home.id)}">le saisir à la main</a></p>
+    </section>
+    ${sections || `<div class="empty-state"><p>Rien d’enregistré pour « ${esc(home.name)} ».</p><p class="muted">Commencez par le Wi-Fi : scannez l’étiquette de la box, puis montrez le code QR à vos invités. Les codes d’accès sont réservés aux parents.</p></div>`}
+  `,
+    { back: '#/' },
+  );
+  app.querySelector('.chips')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-home]');
+    if (!b) return;
+    state.homeId = b.dataset.home;
+    render();
+  });
+  // .content est recréé à chaque affichage : pas d'écouteurs en double.
+  app.querySelector('.content').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-qr]');
+    if (b) showWifiQr(state.docs.get(b.dataset.qr));
+  });
+}
+
+function viewHomes() {
+  const list = homes();
+  const count = (id) => [...state.docs.values()].filter((d) => d.module === 'maison' && homeOf(d) === id).length;
+  shell(
+    'Logements',
+    `
+    <p class="muted">Résidence principale, maison de vacances, logement loué… Chaque élément de l’espace Maison est rattaché à un logement.</p>
+    ${list
+      .map(
+        (h) => `<form class="form card home-form" data-id="${esc(h.id)}">
+      <label>Nom<input name="name" required maxlength="50" value="${esc(h.name)}"></label>
+      <label>Adresse (facultatif)<input name="address" maxlength="120" value="${esc(h.address)}" autocomplete="street-address"></label>
+      <p class="hint">${count(h.id)} élément${count(h.id) > 1 ? 's' : ''}</p>
+      <div class="actions"><button class="btn primary small" type="submit">Enregistrer</button>${list.length > 1 ? `<button class="btn danger small" type="button" data-del-home="${esc(h.id)}">Supprimer</button>` : ''}</div>
+    </form>`,
+      )
+      .join('')}
+    <form class="form card home-form" data-id="">
+      <h2>Ajouter un logement</h2>
+      <label>Nom<input name="name" required maxlength="50" placeholder="Ex. : Maison de vacances"></label>
+      <label>Adresse (facultatif)<input name="address" maxlength="120" autocomplete="street-address"></label>
+      <div class="actions"><button class="btn primary" type="submit">${ICON.plus}<span>Ajouter le logement</span></button></div>
+    </form>
+  `,
+    { back: '#/module/maison' },
+  );
+  const content = app.querySelector('.content');
+  content.addEventListener('submit', async (e) => {
+    const form = e.target.closest('.home-form');
+    if (!form) return;
+    e.preventDefault();
+    const f = new FormData(form);
+    const old = state.homes.get(form.dataset.id);
+    const h = old ? { ...old } : { id: uid(), kind: 'home', createdAt: new Date().toISOString() };
+    h.name = f.get('name').trim();
+    h.address = f.get('address').trim();
+    await save(h);
+    if (!old) state.homeId = h.id;
+    toast(old ? 'Logement enregistré.' : `« ${h.name} » ajouté.`, 'success');
+    go(old ? '#/maison/logements' : '#/module/maison');
+  });
+  content.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-del-home]');
+    if (!b) return;
+    const h = state.homes.get(b.dataset.delHome);
+    const n = count(h.id);
+    if (n) return toast(`« ${h.name} » contient ${n} élément${n > 1 ? 's' : ''} : supprimez-les ou rattachez-les à un autre logement d’abord.`, 'error');
+    if (!confirm(`Supprimer le logement « ${h.name} » ?`)) return;
+    await remove(h);
+    if (state.homeId === h.id) state.homeId = '';
+    toast('Logement supprimé.');
+    render();
+  });
+}
+
+// Champs propres à chaque type d'élément.
+function homeFields(d) {
+  const x = d.extra;
+  const v = (k) => esc(x[k] ?? '');
+  const opt = (list, sel) => list.map((o) => `<option value="${esc(o.id)}" ${o.id === sel ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
+  const titleField = (label, ph, req = false) => `<label>${label}<input name="title" maxlength="80" value="${esc(d.title)}" placeholder="${esc(ph)}" ${req ? 'required' : ''}></label>`;
+  const date = (name, label) => `<label>${label}<input name="${name}" type="date" value="${esc(d[name])}"></label>`;
+  const text = (name, label, ph = '', extra = '') => `<label>${label}<input name="${name}" value="${esc(d[name])}" maxlength="80" placeholder="${esc(ph)}" ${extra}></label>`;
+  const xtext = (name, label, ph = '', extra = '') => `<label>${label}<input name="x-${name}" value="${v(name)}" maxlength="80" placeholder="${esc(ph)}" ${extra}></label>`;
+  switch (d.type) {
+    case 'wifi':
+      return `<div class="wifi-scan">
+          <p>${ICON.qr}<span>Le plus simple : photographiez le code QR collé sous la box (ou sur sa carte). Le nom du réseau et le mot de passe seront remplis tout seuls.</span></p>
+          <div class="wifi-scan-actions">
+            <label class="btn primary file-btn">${ICON.camera}<span>Scanner l’étiquette de la box</span><input type="file" accept="image/*" capture="environment" data-wifi-scan aria-label="Scanner l’étiquette de la box"></label>
+            <label class="btn small file-btn">Choisir une photo<input type="file" accept="image/*" data-wifi-scan aria-label="Choisir une photo de l’étiquette"></label>
+          </div>
+          <p class="wifi-scan-msg" role="status" hidden></p>
+        </div>
+        ${xtext('ssid', 'Nom du réseau (SSID)', 'Ex. : Livebox-1A2B', 'required autocapitalize="off" autocorrect="off" spellcheck="false"')}
+        <label>Mot de passe Wi-Fi<input name="x-password" type="password" value="${v('password')}" maxlength="63" autocomplete="off"></label>
+        <label>Sécurité<select name="x-security">${opt(Object.entries(SECURITY_LABELS).map(([id, label]) => ({ id, label })), x.security ?? 'WPA')}</select></label>
+        <label class="check"><input type="checkbox" name="x-hidden" ${x.hidden ? 'checked' : ''}> Réseau masqué (n’apparaît pas dans la liste)</label>
+        ${titleField('Nom affiché (facultatif)', 'Ex. : Wi-Fi invités')}`;
+    case 'code':
+      return `<label>Type de code<select name="x-codeKind">${opt(CODE_KINDS, x.codeKind ?? 'digicode')}</select></label>
+        <label>Code<input name="x-code" type="password" value="${v('code')}" maxlength="40" autocomplete="off" required></label>
+        ${titleField('Où ? (facultatif)', 'Ex. : Porte du hall B')}`;
+    case 'compteur': {
+      const en = energyOf(x.energy ?? 'electricite');
+      return `<label>Énergie<select name="x-energy">${opt(ENERGIES, en.id)}</select></label>
+        ${text('issuer', 'Fournisseur', 'Ex. : EDF, Engie, Veolia')}
+        ${text('number', 'N° de contrat ou de client', '', 'autocomplete="off"')}
+        ${xtext('meter', en.meter, '', 'autocomplete="off" inputmode="text"')}
+        ${xtext('phone', 'Service client (téléphone)', '', 'type="tel" autocomplete="off"')}
+        ${titleField('Intitulé (facultatif)', `Ex. : ${en.label} – ${homeName(d.homeId)}`)}`;
+    }
+    case 'abonnement':
+      return `${titleField('Abonnement', 'Ex. : Box internet, forfait mobile', true)}
+        ${text('issuer', 'Opérateur ou fournisseur', 'Ex. : Orange, Free, SFR')}
+        ${text('number', 'N° client ou de ligne', '', 'autocomplete="off"')}
+        ${xtext('phone', 'Service client (téléphone)', '', 'type="tel" autocomplete="off"')}
+        ${date('expiryDate', 'Fin d’engagement (facultatif)')}`;
+    case 'appareil':
+      return `${titleField('Appareil', 'Ex. : Lave-linge, réfrigérateur, chaudière', true)}
+        ${xtext('model', 'Marque et modèle', 'Ex. : Bosch WAN28')}
+        ${text('number', 'N° de série (facultatif)', '', 'autocomplete="off"')}
+        ${text('issuer', 'Acheté chez (facultatif)', 'Ex. : Darty')}
+        ${date('issueDate', 'Date d’achat')}
+        <div class="warranty">${date('expiryDate', 'Fin de garantie')}<button type="button" class="btn small" data-warranty="2">+2 ans après l’achat</button></div>
+        <p class="hint">Gardez la facture : ajoutez-en la photo après l’enregistrement. L’app vous préviendra avant la fin de la garantie.</p>`;
+    case 'artisan':
+      return `${titleField('Nom', 'Ex. : Plomberie Martin, syndic Foncia', true)}
+        ${xtext('trade', 'Métier ou rôle', 'Ex. : Plombier, électricien, gardien')}
+        ${xtext('phone', 'Téléphone', '', 'type="tel" autocomplete="off"')}
+        ${xtext('email', 'E-mail (facultatif)', '', 'type="email" autocomplete="off"')}`;
+    default:
+      return `${titleField('Intitulé (facultatif)', typeLabel(d.type))}
+        ${text('issuer', 'Organisme, notaire, bailleur… (facultatif)')}
+        ${text('number', 'Référence (facultatif)', '', 'autocomplete="off"')}
+        ${date('issueDate', 'Date du document')}
+        ${date('expiryDate', 'Échéance (facultatif)')}
+        <p class="hint">Ajoutez la photo ou le PDF après l’enregistrement, ou passez par « Importer ».</p>`;
+  }
+}
+
+function viewHomeForm(id, params) {
+  const existing = id ? state.docs.get(id) : null;
+  if (id && (!existing || existing.module !== 'maison')) return go('#/module/maison');
+  if (!state.homes.size) {
+    ensureHome().then(render);
+    return;
+  }
+  const type0 = existing?.type ?? (homeTypeOf(params.get('type')) ? params.get('type') : 'wifi');
+  const d = existing
+    ? { ...existing, extra: { ...(existing.extra ?? {}) } }
+    : {
+        type: type0,
+        homeId: state.homes.has(params.get('home')) ? params.get('home') : state.homeId || homes()[0].id,
+        title: '',
+        number: '',
+        issuer: '',
+        issueDate: '',
+        expiryDate: '',
+        notes: '',
+        visibility: type0 === 'wifi' ? GROUP_IDS.all : GROUP_IDS.parents,
+        extra: type0 === 'wifi' ? { security: 'WPA' } : {},
+      };
+  let visTouched = !!existing;
+  shell(
+    existing ? `Modifier « ${docTitle(existing)} »` : `Ajouter : ${homeTypeOf(d.type).label.replace(/ \(.*\)$/, '')}`,
+    `
+    <form id="home-item-form" class="form card" novalidate>
+      <label>Type<select name="type">${HOME_TYPES.map((t) => `<option value="${t.id}" ${t.id === d.type ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select></label>
+      ${state.homes.size > 1 ? `<label>Logement<select name="homeId">${homes().map((h) => `<option value="${esc(h.id)}" ${h.id === d.homeId ? 'selected' : ''}>${esc(h.name)}</option>`).join('')}</select></label>` : ''}
+      <div id="home-fields" class="form-group"></div>
+      <label>Visible par<select name="visibility">${groups().map((g) => `<option value="${esc(g.id)}" ${g.id === d.visibility ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label>
+      <p class="hint" id="vis-hint"></p>
+      <label>Notes<textarea name="notes" rows="3" maxlength="1000">${esc(d.notes)}</textarea></label>
+      <div class="actions"><button class="btn primary" type="submit">Enregistrer</button></div>
+    </form>
+  `,
+    { back: existing ? `#/doc/${esc(existing.id)}` : '#/module/maison' },
+  );
+  const form = document.getElementById('home-item-form');
+  const box = document.getElementById('home-fields');
+  const visHint = () => {
+    document.getElementById('vis-hint').textContent =
+      d.type === 'wifi' ? 'Le Wi-Fi est en général partagé avec tout le foyer.' : d.type === 'code' ? 'Conseil : réservez les codes aux parents.' : '';
+  };
+  // Les valeurs saisies sont gardées quand on change de type.
+  const collect = () => {
+    for (const el of box.querySelectorAll('input, select, textarea')) {
+      if (!el.name || el.type === 'file') continue;
+      const val = el.type === 'checkbox' ? el.checked : el.value;
+      if (el.name.startsWith('x-')) d.extra[el.name.slice(2)] = val;
+      else d[el.name] = val;
+    }
+  };
+  const draw = () => {
+    box.innerHTML = homeFields(d);
+    addPasswordToggles(box);
+    visHint();
+  };
+  draw();
+  form.elements.type.addEventListener('change', (e) => {
+    collect();
+    d.type = e.target.value;
+    if (!visTouched) {
+      d.visibility = d.type === 'wifi' ? GROUP_IDS.all : GROUP_IDS.parents;
+      form.elements.visibility.value = d.visibility;
+    }
+    draw();
+  });
+  form.elements.homeId?.addEventListener('change', (e) => (d.homeId = e.target.value));
+  form.elements.visibility.addEventListener('change', (e) => {
+    visTouched = true;
+    d.visibility = e.target.value;
+  });
+  box.addEventListener('change', (e) => {
+    if (e.target.name === 'x-energy') {
+      collect();
+      draw();
+    }
+    if (e.target.matches('[data-wifi-scan]')) readWifiLabel(e.target.files?.[0], e.target);
+  });
+  box.addEventListener('click', (e) => {
+    const w = e.target.closest('[data-warranty]');
+    if (!w) return;
+    const buy = form.elements.issueDate.value;
+    if (!buy) return toast('Indiquez d’abord la date d’achat.', 'error');
+    const t = new Date(`${buy}T12:00:00`);
+    t.setFullYear(t.getFullYear() + Number(w.dataset.warranty));
+    form.elements.expiryDate.value = t.toISOString().slice(0, 10);
+  });
+
+  // Étiquette de la box : code QR, sinon lecture du texte (« SSID : … », « Clé : … »).
+  async function readWifiLabel(file, input) {
+    if (!file) return;
+    // Le message est recherché à chaque fois : les champs sont redessinés après la lecture.
+    const say = (text, cls) => {
+      const msg = box.querySelector('.wifi-scan-msg');
+      msg.hidden = false;
+      msg.className = `wifi-scan-msg ${cls}`;
+      msg.innerHTML = text;
+    };
+    say('<span class="spinner tiny" aria-hidden="true"></span> Lecture de l’étiquette…', '');
+    let net = null;
+    let other = '';
+    let viaText = false;
+    try {
+      const raw = await decodeQrFromImage(file);
+      net = parseWifi(raw);
+      if (raw && !net) other = raw;
+      if (!net && !other && ocrSupported()) {
+        const texts = await readImages([file]);
+        net = parseWifiLabel(texts.join('\n'));
+        viaText = !!net;
+      }
+    } catch (err) {
+      console.warn('Étiquette Wi-Fi', err);
+    }
+    input.value = '';
+    if (!net) {
+      return say(
+        other
+          ? `Ce code QR n’est pas un code Wi-Fi (${esc(other.slice(0, 60))}). Cherchez celui de l’étiquette « Wi-Fi », ou saisissez les informations.`
+          : 'Aucun code QR lisible sur cette photo. Rapprochez-vous de l’étiquette (bien nette, sans reflet), ou recopiez le nom du réseau et la clé notés à côté.',
+        'bad',
+      );
+    }
+    collect();
+    Object.assign(d.extra, net);
+    if (!d.title && !existing) d.title = '';
+    draw();
+    say(
+      viaText
+        ? `Lu dans le texte de l’étiquette : réseau « ${esc(net.ssid)} ». <strong>Vérifiez chaque caractère du mot de passe</strong> (0 et O, 1 et l se ressemblent).`
+        : `Réseau « ${esc(net.ssid)} » lu sur le code QR${net.password ? ', mot de passe compris' : ''}. Vérifiez, puis enregistrez.`,
+      viaText ? 'warn' : 'ok',
+    );
+  }
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    collect();
+    const x = d.extra;
+    for (const k of Object.keys(x)) if (typeof x[k] === 'string') x[k] = x[k].trim();
+    const problem =
+      d.type === 'wifi' && !x.ssid
+        ? 'Indiquez le nom du réseau Wi-Fi, ou scannez l’étiquette de la box.'
+        : d.type === 'code' && !x.code
+          ? 'Indiquez le code.'
+          : ['appareil', 'abonnement'].includes(d.type) && !d.title.trim()
+            ? 'Indiquez de quoi il s’agit (ex. : Lave-linge).'
+            : d.type === 'artisan' && !d.title.trim() && !x.phone
+              ? 'Indiquez au moins un nom ou un téléphone.'
+              : '';
+    if (problem) return toast(problem, 'error');
+    if (d.type === 'wifi' && x.security !== 'nopass' && !x.password) x.security = 'nopass';
+    // On ne garde que les informations du type choisi.
+    const KEEP = { wifi: ['ssid', 'password', 'security', 'hidden'], code: ['codeKind', 'code'], compteur: ['energy', 'meter', 'phone'], abonnement: ['phone'], appareil: ['model'], artisan: ['trade', 'phone', 'email'] };
+    const extra = Object.fromEntries((KEEP[d.type] ?? []).filter((k) => x[k] !== undefined && x[k] !== '').map((k) => [k, x[k]]));
+    if (d.type === 'compteur') extra.energy ??= 'electricite';
+    if (d.type === 'code') extra.codeKind ??= 'digicode';
+    const doc = {
+      ...(existing ?? { id: uid(), kind: 'doc', createdAt: new Date().toISOString(), files: [] }),
+      module: 'maison',
+      type: d.type,
+      homeId: d.homeId,
+      ownerId: existing?.ownerId ?? adminId(),
+      specialty: '',
+      title: homeTitle(d.type, extra, (d.title ?? '').trim()),
+      number: (d.number ?? '').trim(),
+      issuer: (d.issuer ?? '').trim(),
+      issueDate: d.issueDate ?? '',
+      expiryDate: d.expiryDate ?? '',
+      visibility: d.visibility,
+      notes: form.elements.notes.value.trim(),
+      extra,
+    };
+    await save(doc);
+    state.homeId = doc.homeId;
+    toast('Enregistré.', 'success');
+    go(`#/doc/${doc.id}`);
+  });
+}
+
+function viewHomeItem(id) {
+  const doc = state.docs.get(id);
+  const x = doc.extra ?? {};
+  const row = (label, value) => (value ? `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>` : '');
+  const secret = (label, key, value) =>
+    value
+      ? `<dt>${esc(label)}</dt><dd class="secret"><span class="secret-value" data-secret="${key}">${MASK}</span>
+        <button type="button" class="icon-btn" data-reveal="${key}" aria-label="Afficher ${esc(label.toLowerCase())}" aria-pressed="false">${ICON.eye}</button>
+        <button type="button" class="icon-btn" data-copy="${key}" aria-label="Copier ${esc(label.toLowerCase())}">${ICON.copy}</button></dd>`
+      : '';
+  const tel = (label, n) => (n ? `<dt>${esc(label)}</dt><dd><a href="tel:${esc(n.replace(/[^\d+]/g, ''))}">${ICON.phone}<span>${esc(n)}</span></a></dd>` : '');
+  const secrets = { password: x.password, code: x.code };
+  const isDocType = homeTypeOf(doc.type)?.section === 'documents';
+  let rows = '';
+  switch (doc.type) {
+    case 'wifi':
+      rows = `${row('Nom du réseau', x.ssid)}${secret('Mot de passe', 'password', x.password)}${row('Sécurité', SECURITY_LABELS[x.security ?? 'WPA'])}${row('Réseau masqué', x.hidden ? 'Oui' : '')}`;
+      break;
+    case 'code':
+      rows = `${row('Type de code', codeKindLabel(x.codeKind))}${secret('Code', 'code', x.code)}`;
+      break;
+    case 'compteur':
+      rows = `${row('Énergie', energyOf(x.energy)?.label)}${row('Fournisseur', doc.issuer)}${row('N° de contrat ou de client', doc.number)}${row(energyOf(x.energy)?.meter ?? 'N° de compteur', x.meter)}${tel('Service client', x.phone)}`;
+      break;
+    case 'abonnement':
+      rows = `${row('Opérateur ou fournisseur', doc.issuer)}${row('N° client ou de ligne', doc.number)}${tel('Service client', x.phone)}${row('Fin d’engagement', formatDateFR(doc.expiryDate))}`;
+      break;
+    case 'appareil':
+      rows = `${row('Marque et modèle', x.model)}${row('N° de série', doc.number)}${row('Acheté chez', doc.issuer)}${row('Date d’achat', formatDateFR(doc.issueDate))}${row('Fin de garantie', formatDateFR(doc.expiryDate))}`;
+      break;
+    case 'artisan':
+      rows = `${row('Métier ou rôle', x.trade)}${tel('Téléphone', x.phone)}${x.email ? `<dt>E-mail</dt><dd><a href="mailto:${esc(x.email)}">${ICON.mail}<span>${esc(x.email)}</span></a></dd>` : ''}`;
+      break;
+    default:
+      rows = `${row('Organisme', doc.issuer)}${row('Référence', doc.number)}${row('Date du document', formatDateFR(doc.issueDate))}${row('Échéance', formatDateFR(doc.expiryDate))}`;
+  }
+  shell(
+    docTitle(doc),
+    `
+    <div class="card detail">
+      <div class="detail-head"><span class="doc-icon">${homeIcon(doc.type)}</span><div><strong>${esc(homeName(homeOf(doc)))}</strong><small>${esc(typeLabel(doc.type))}</small></div>${doc.expiryDate ? badge(docStatus(doc)) : ''}</div>
+      ${doc.type === 'wifi' && x.ssid ? `<button type="button" class="btn primary big" data-qr="${esc(doc.id)}">${ICON.qr}<span>Afficher le code QR</span></button><p class="hint center">Vos invités le scannent avec l’appareil photo pour se connecter, sans rien recopier.</p>` : ''}
+      <dl>
+        ${rows}
+        ${row('Visible par', groupName(doc.visibility))}
+        ${row('Notes', doc.notes)}
+      </dl>
+    </div>
+    <section>
+      <div class="section-head">
+        <h2>${isDocType ? 'Fichiers' : 'Photos et fichiers'}${doc.files?.length ? ` <span class="count-pill">${doc.files.length}</span>` : ''}</h2>
+        <label class="btn small file-btn">${ICON.plus}<span>Ajouter</span><input type="file" id="add-files" accept="${FILE_ACCEPT}" multiple aria-label="Ajouter des photos ou des fichiers"></label>
+      </div>
+      <div class="files" id="files">${doc.files?.length ? doc.files.map((f) => `<div class="file-slot" data-file="${esc(f.id)}"><span class="muted">Déchiffrement…</span></div>`).join('') : `<p class="empty">${doc.type === 'appareil' ? 'Ajoutez la photo de la facture et de la plaque signalétique (modèle, n° de série).' : doc.type === 'compteur' ? 'Ajoutez une photo du compteur ou de la dernière facture.' : 'Aucun fichier.'}</p>`}</div>
+      <div id="all-files-action"></div>
+    </section>
+    <div class="actions">
+      <a class="btn primary" href="#/maison/${esc(doc.id)}/edit">Modifier</a>
+      <button class="btn danger" data-action="delete-doc" data-id="${esc(doc.id)}">Supprimer</button>
+    </div>
+  `,
+    { back: '#/module/maison' },
+  );
+  app.querySelector('.detail').addEventListener('click', (e) => {
+    const q = e.target.closest('[data-qr]');
+    if (q) return showWifiQr(doc);
+    const r = e.target.closest('[data-reveal]');
+    if (r) {
+      const span = app.querySelector(`[data-secret="${r.dataset.reveal}"]`);
+      const shown = r.getAttribute('aria-pressed') === 'true';
+      span.textContent = shown ? MASK : secrets[r.dataset.reveal];
+      r.setAttribute('aria-pressed', String(!shown));
+      r.innerHTML = shown ? ICON.eye : ICON.eyeOff;
+      return;
+    }
+    const c = e.target.closest('[data-copy]');
+    if (c) copyText(secrets[c.dataset.copy], c.dataset.copy === 'code' ? 'Code' : 'Mot de passe');
+  });
+  document.getElementById('add-files').addEventListener('change', (e) => addFilesToDoc(doc, [...e.target.files]));
+  renderFiles(doc);
 }
 
 // ---------- Sauvegarde ----------
@@ -2134,10 +2732,15 @@ async function render() {
   const params = new URLSearchParams(query || '');
   const p = path.split('/').filter(Boolean);
   if (p.length === 0) return viewHome();
+  if (p[0] === 'module' && p[1] === 'maison') return viewMaison();
   if (p[0] === 'module') return viewModule(p[1]);
+  if (p[0] === 'maison' && p[1] === 'logements') return viewHomes();
+  if (p[0] === 'maison' && p[1] === 'new') return viewHomeForm(null, params);
+  if (p[0] === 'maison' && p[2] === 'edit') return viewHomeForm(p[1], params);
   if (p[0] === 'import') return viewImport(params);
   if (p[0] === 'doc' && p[1] === 'new') return viewDocForm(null, params);
   if (p[0] === 'doc' && p[2] === 'edit') return viewDocForm(p[1], params);
+  if (p[0] === 'doc' && state.docs.get(p[1])?.module === 'maison') return viewHomeItem(p[1]);
   if (p[0] === 'doc') return viewDoc(p[1]);
   if (p[0] === 'foyer' && p[1] === 'membre') return viewMemberForm(p[2] === 'new' ? null : p[2]);
   if (p[0] === 'foyer' && p[1] === 'groupe') return viewGroupForm(p[2] === 'new' ? null : p[2]);

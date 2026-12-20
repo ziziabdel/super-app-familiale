@@ -325,3 +325,25 @@ test('dates : permis, rubrique 3 (naissance) jamais prise pour 4a', () => {
   assert.notEqual(r.issueDate, '1985-03-12');
   assert.equal(r.expiryDate, '2034-07-05');
 });
+
+// ---------- Maison ----------
+
+test('maison : documents du logement rangés dans « Maison »', () => {
+  const q = analyzeTexts(['QUITTANCE DE LOYER\nMois de septembre 2025\nBailleur : SCI Les Tilleuls\nLocataire : M. ZIZI Mohamed\nLoyer 720,00 €\nFait à Lyon, le 01/10/2025']);
+  assert.equal(q.module, 'maison');
+  assert.equal(q.type, 'quittance');
+  assert.equal(q.issueDate, '2025-10-01');
+  const b = analyzeTexts(['CONTRAT DE LOCATION\nLogement nu\nEntre le bailleur M. DURAND et le locataire M. ZIZI']);
+  assert.equal(b.type, 'bail');
+  const t = analyzeTexts(['DIRECTION GÉNÉRALE DES FINANCES PUBLIQUES\nAVIS DE TAXE FONCIÈRE 2025\nPropriétés bâties']);
+  assert.equal(t.type, 'taxe');
+  assert.equal(t.titleHint, 'Taxe foncière');
+  const a = analyzeTexts(['MAAF\nATTESTATION D’ASSURANCE\nMULTIRISQUE HABITATION\nValable du 01/01/2025 au 31/12/2025']);
+  assert.equal(a.type, 'assurance_hab');
+  const p = analyzeTexts(['Maître LEBLANC, notaire\nATTESTATION DE PROPRIÉTÉ IMMOBILIÈRE\nVente du 12/06/2019']);
+  assert.equal(p.type, 'propriete');
+  // L'avis d'impôt sur le revenu reste un « autre document » (espace Finances à venir).
+  const i = analyzeTexts(['DIRECTION GENERALE DES FINANCES PUBLIQUES\nAVIS D\'IMPOT 2025\nSUR LES REVENUS DE 2024']);
+  assert.equal(i.module, 'identite');
+  assert.equal(i.type, 'autre');
+});

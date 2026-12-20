@@ -1,12 +1,12 @@
 // Liste des modules prévus par le cahier des charges.
-// Actifs : « Identité et papiers » et « Santé » ; les autres sont annoncés.
+// Actifs : « Identité et papiers », « Santé » et « Maison » ; les autres sont annoncés.
 
 export const MODULES = [
   { id: 'identite', name: 'Identité et papiers', enabled: true },
   { id: 'sante', name: 'Santé', enabled: true },
+  { id: 'maison', name: 'Maison', enabled: true },
   { id: 'assurances', name: 'Assurances et protection sociale', enabled: false },
   { id: 'contrats', name: 'Contrats et abonnements', enabled: false },
-  { id: 'logement', name: 'Logement et propriété', enabled: false },
   { id: 'vehicules', name: 'Véhicules', enabled: false },
   { id: 'garanties', name: 'Achats et garanties', enabled: false },
   { id: 'contacts', name: 'Contacts utiles et adresses', enabled: false },
@@ -51,6 +51,51 @@ export const HEALTH_TYPES = [
   { id: 'sante_autre', label: 'Autre document médical' },
 ];
 
+// Maison : éléments pratiques (Wi-Fi, codes…) et documents du logement.
+// section : rubrique de l'espace Maison ; doc : proposé aussi à l'import de documents.
+export const HOME_TYPES = [
+  { id: 'wifi', label: 'Wi-Fi', section: 'wifi' },
+  { id: 'code', label: 'Code d’accès (digicode, portail, alarme…)', section: 'codes' },
+  { id: 'compteur', label: 'Compteur et fournisseur (électricité, gaz, eau)', section: 'compteurs', doc: true },
+  { id: 'abonnement', label: 'Abonnement (box internet, téléphone…)', section: 'compteurs', doc: true },
+  { id: 'appareil', label: 'Appareil et garantie', section: 'appareils', doc: true },
+  { id: 'artisan', label: 'Contact (artisan, syndic, gardien…)', section: 'contacts' },
+  { id: 'propriete', label: 'Titre de propriété, acte de vente', section: 'documents', doc: true },
+  { id: 'bail', label: 'Bail de location', section: 'documents', doc: true },
+  { id: 'quittance', label: 'Quittance de loyer', section: 'documents', doc: true },
+  { id: 'assurance_hab', label: 'Assurance habitation', section: 'documents', doc: true },
+  { id: 'taxe', label: 'Taxe foncière, taxe d’habitation', section: 'documents', doc: true },
+  { id: 'maison_autre', label: 'Autre document du logement', section: 'documents', doc: true },
+];
+
+export const HOME_SECTIONS = [
+  { id: 'wifi', label: 'Wi-Fi' },
+  { id: 'codes', label: 'Codes d’accès' },
+  { id: 'compteurs', label: 'Compteurs et abonnements' },
+  { id: 'appareils', label: 'Appareils et garanties' },
+  { id: 'contacts', label: 'Contacts' },
+  { id: 'documents', label: 'Documents du logement' },
+];
+
+export const CODE_KINDS = [
+  { id: 'digicode', label: 'Digicode' },
+  { id: 'portail', label: 'Portail' },
+  { id: 'alarme', label: 'Alarme' },
+  { id: 'garage', label: 'Garage, parking' },
+  { id: 'boite', label: 'Boîte aux lettres' },
+  { id: 'cadenas', label: 'Cadenas, casier, coffre' },
+  { id: 'code_autre', label: 'Autre code' },
+];
+
+export const ENERGIES = [
+  { id: 'electricite', label: 'Électricité', meter: 'N° PDL (point de livraison, 14 chiffres)' },
+  { id: 'gaz', label: 'Gaz', meter: 'N° PCE (point de comptage, 14 caractères)' },
+  { id: 'eau', label: 'Eau', meter: 'N° de compteur d’eau' },
+  { id: 'chauffage', label: 'Chauffage (fioul, bois, réseau)', meter: 'N° de compteur ou de contrat' },
+];
+
+export const homeTypeOf = (id) => HOME_TYPES.find((t) => t.id === id);
+
 // Spécialités médicales, pour classer les documents de santé.
 export const SPECIALTIES = [
   { id: 'generale', label: 'Médecine générale' },
@@ -82,10 +127,12 @@ export function specialtyLabel(id) {
   return SPECIALTIES.find((x) => x.id === id)?.label ?? '';
 }
 
-export const TYPES_BY_MODULE = { identite: ID_TYPES, sante: HEALTH_TYPES };
+export const TYPES_BY_MODULE = { identite: ID_TYPES, sante: HEALTH_TYPES, maison: HOME_TYPES };
 
 export function moduleOfType(type) {
-  return HEALTH_TYPES.some((t) => t.id === type) ? 'sante' : 'identite';
+  if (HEALTH_TYPES.some((t) => t.id === type)) return 'sante';
+  if (HOME_TYPES.some((t) => t.id === type)) return 'maison';
+  return 'identite';
 }
 
 // Liens de parenté, vus depuis l'administrateur du foyer, avec le rôle proposé par défaut.
@@ -122,7 +169,7 @@ export const BUILTIN_GROUPS = {
 };
 
 export function typeLabel(id) {
-  return [...ID_TYPES, ...HEALTH_TYPES].find((t) => t.id === id)?.label ?? 'Document';
+  return [...ID_TYPES, ...HEALTH_TYPES, ...HOME_TYPES].find((t) => t.id === id)?.label ?? 'Document';
 }
 
 export function roleLabel(id) {
