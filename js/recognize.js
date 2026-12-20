@@ -290,24 +290,17 @@ function toISO(m) {
   return `${m[3]}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
 
-// Date qui suit un libellé, dans les 50 caractères.
-function dateAfter(text, labelRe) {
-  const re = new RegExp(`(?:${labelRe.source})[^\\d]{0,50}?${DATE_RE.source}`, 'g');
-  const m = re.exec(text);
-  return m ? toISO([m[0], m[m.length - 3], m[m.length - 2], m[m.length - 1]]) : '';
-}
-
-function datesFromText(T, type) {
-  let issueDate = '';
-  let expiryDate = '';
-  if (type === 'permis') {
-    // Permis européen : 4a = délivrance, 4b = fin de validité.
-    issueDate = dateAfter(T, /\b4\s?A\s?[.)]?/);
-    expiryDate = dateAfter(T, /\b4\s?B\s?[.)]?/);
-  }
-  issueDate ||= dateAfter(T, /DATE DE DELIVRANCE|DELIVRE[E]? LE|DELIVRANCE|EMIS LE|DATE OF ISSUE|FAIT LE/);
-  expiryDate ||= dateAfter(T, /DATE D.?EXPIRATION|EXPIRE LE|EXPIRATION|VALABLE JUSQU|FIN DE VALIDITE|DATE OF EXPIRY|VALID UNTIL/);
-  return { issueDate, expiryDate };
+// Dates d'identité : délivrance et fin de validité, jamais la date de naissance.
+function datesFromText(T, type, birth = '') {
+  const L = labelledDates(T, type);
+  birth ||= L.birth[0] ?? '';
+  const notBirth = (list) => list.filter((d) => d !== birth);
+  let issueDate = notBirth(L.issue)[0] ?? '';
+  let expiryDate = notBirth(L.expiry)[0] ?? '';
+  // Délivré avant la naissance : impossible, la lecture s'est trompée de colonne.
+  if (birth && issueDate && issueDate < birth) issueDate = '';
+  if (issueDate && expiryDate && expiryDate < issueDate) [issueDate, expiryDate] = [expiryDate, issueDate];
+  return { issueDate, expiryDate, birthDate: birth };
 }
 
 function numberFromText(T, type) {
@@ -472,7 +465,7 @@ export function specialtyFromText(T, type) {
 
 // ---------- Personnes, médecin, établissement ----------
 
-const NAME_STOP = new Set(['MEDECINE', 'GENERALE', 'RADIOLOGUE', 'CARDIOLOGUE', 'PEDIATRE', 'GENERALISTE', 'SPECIALISTE', 'NE', 'NEE', 'LE', 'LA', 'AGE', 'AGEE', 'DATE', 'DOSSIER', 'IPP', 'SEXE', 'ANS', 'TEL', 'ADRESSE', 'DOCTEUR', 'DR', 'MONSIEUR', 'MADAME', 'MME', 'MR', 'M', 'MLLE', 'EST', 'A', 'AU', 'POUR', 'PATIENT', 'PATIENTE', 'NOM', 'PRENOM', 'PRENOMS', 'NUMERO', 'N', 'SECU', 'SS', 'INS', 'MEDECIN', 'SERVICE', 'ET', 'QUI', 'VU', 'EN', 'CONSULTATION', 'MERCI', 'CHER', 'CHERE', 'CONFRERE']);
+const NAME_STOP = new Set(['MEDECINE', 'GENERALE', 'RADIOLOGUE', 'CARDIOLOGUE', 'PEDIATRE', 'GENERALISTE', 'SPECIALISTE', 'NE', 'NEE', 'DDN', 'DN', 'NAISSANCE', 'NAISS', 'DOB', 'LE', 'LA', 'AGE', 'AGEE', 'DATE', 'DOSSIER', 'IPP', 'SEXE', 'ANS', 'TEL', 'ADRESSE', 'DOCTEUR', 'DR', 'MONSIEUR', 'MADAME', 'MME', 'MR', 'M', 'MLLE', 'EST', 'A', 'AU', 'POUR', 'PATIENT', 'PATIENTE', 'NOM', 'PRENOM', 'PRENOMS', 'NUMERO', 'N', 'SECU', 'SS', 'INS', 'MEDECIN', 'SERVICE', 'ET', 'QUI', 'VU', 'EN', 'CONSULTATION', 'MERCI', 'CHER', 'CHERE', 'CONFRERE']);
 const PARTICLES = new Set(['DE', 'DU', 'DES', 'D', 'EL', 'AL', 'BEN', 'BENT', 'VAN', 'VON', 'LE']);
 
 const titleCase = (s) =>
@@ -629,35 +622,96 @@ function allDates(T) {
   let m;
   while ((m = reNum.exec(T))) {
     const iso = toISO(m);
-    if (iso) out.push({ iso, at: m.index });
+    if (iso) out.push({ iso, at: m.index, len: m[0].length });
   }
   const reTxt = new RegExp(MONTH_RE.source, 'g');
   while ((m = reTxt.exec(T))) {
     const iso = toISO([m[0], m[1], String(MONTHS.indexOf(m[2]) + 1), m[3]]);
-    if (iso) out.push({ iso, at: m.index });
+    if (iso) out.push({ iso, at: m.index, len: m[0].length });
   }
   return out.sort((a, b) => a.at - b.at);
 }
 
-function birthDateFromText(T) {
-  const re = /\bNEE?(?:[ \t]?\(E\))?[ \t]+LE\b|\bDATE DE NAISSANCE\b|\bD\.?[ \t]?N\.?[ \t]*:/;
-  const m = re.exec(T);
-  if (!m) return '';
-  return allDates(T.slice(m.index, m.index + 60))[0]?.iso ?? '';
+// ---------- Dates repérées par leur libellé ----------
+// On lit ligne par ligne : un libellé prend la date qui le suit sur la même ligne ;
+// des libellés sans date (« Date de naissance   Date de prélèvement ») prennent, dans
+// l'ordre, les dates de la ligne suivante (mise en page en colonnes).
+
+const NAISS = 'NA[IL1|]SS[A-Z0]*\\.?';
+const DATE_LABELS = [
+  ['birth', new RegExp(`\\bNEE?(?:[ \\t]?\\(E\\))?[ \\t]*(?:LE|L[1I|]|[1I|]E)\\b|\\bNEE?[ \\t]?\\(E\\)|\\bDATE[ \\t]+(?:DE[ \\t]+)?${NAISS}|(?<!LIEU[ \\t]{1,3}DE[ \\t]{1,3})\\b${NAISS}|\\bDDN\\b|\\bD\\.[ \\t]?N\\.|\\bDN[ \\t]*:|\\bDATE OF BIRTH\\b|\\bBIRTH ?DATE\\b|\\bDOB\\b`)],
+  ['issue', /\bDATE DE DELIVRANCE|\bDELIVRE[E]?(?:[ \t]+LE)?\b|\bDELIVRANCE|\bEMIS LE\b|\bDATE OF ISSUE\b|\bISSUE DATE\b/],
+  ['expiry', /\bDATE D.?EXPIR[A-Z]*\.?|\bEXPIRE[ \t]+LE\b|\bEXPIRATION\b|\bVALABLE JUSQU[A-Z']*|\bFIN DE VALIDITE\b|\bDATE OF EXPIRY\b|\bEXPIRY DATE\b|\bVALID UNTIL\b/],
+  ['doc', /\bDATE (?:DE L.?|D.?|DU |DE )?EXAMEN\b|\bDATE (?:DU|DE) PRELEVEMENT\b|\bPRELEVE(?:MENT)?(?: DU| LE)?\b|\bDATE DE SORTIE\b|\bDATE DE (?:LA )?CONSULTATION\b|\bFAIT A [A-Z' -]{2,30}?LE\b|\bFAIT LE\b|\bEDITE(?:E)? LE\b|\bDATE D.?EDITION\b|\bDATE DU COMPTE.RENDU\b|\bDATE DE L.?ORDONNANCE\b|\bDATE DE PRESCRIPTION\b|\bDATE DE (?:LA )?VISITE\b|\bDATE DES SOINS\b|\bDATE\b[ \t]*:/],
+  // Dates qui ne sont pas celle du document : entrée à l'hôpital, rendez-vous, antériorités…
+  ['other', /\bDATE D.?ENTREE\b|\bENTRE(?:E)? LE\b|\bRENDEZ.VOUS\b|\bPROCHAIN\b|\bANTERIORITE[S]?\b|\bPRECEDENT[ES]*\b|\bRESULTATS? DU\b|\bJUSQU.?AU\b|\bCONTROLE LE\b|\bA REVOIR\b/],
+  ['weak', /\bLE\b/],
+];
+// Permis de conduire européen : 3 = naissance, 4a = délivrance, 4b = fin de validité.
+const PERMIS_LABELS = [
+  ['birth', /(?:^|[ \t])3[ \t]?[.)]/],
+  ['issue', /\b4[ \t]?A[ \t]?[.)]?/],
+  ['expiry', /\b4[ \t]?B[ \t]?[.)]?/],
+  ['other', /\b4[ \t]?C[ \t]?[.)]?|(?:^|[ \t])[5-9][ \t]?[.)]/],
+];
+// Ligne qui présente une personne : une date seule y est sa date de naissance.
+const PERSON_LINE = /\b(?:MME|MADAME|MONSIEUR|MR|MLLE|MADEMOISELLE|PATIENTE?|ENFANT|BENEFICIAIRE|ASSURE[E]?|NOM)\b|\bM\.[ \t]+[A-Z]|\b\d{1,3}[ \t]?ANS\b|\bAGE\b/;
+
+function labelledDates(T, type = '') {
+  const labels = type === 'permis' ? [...PERMIS_LABELS, ...DATE_LABELS] : DATE_LABELS;
+  const out = { birth: [], issue: [], expiry: [], doc: [], other: [], weak: [], free: [] };
+  const lines = T.split('\n');
+  let pending = []; // libellés restés sans date sur la ligne précédente
+  for (const line of lines) {
+    const dates = allDates(line).map((d) => ({ ...d, end: d.at + d.len, used: false }));
+    // Libellés de la ligne, sans chevauchement (le premier de la liste l'emporte).
+    const found = [];
+    for (const [kind, re] of labels) {
+      const g = new RegExp(re.source, 'g');
+      let m;
+      while ((m = g.exec(line))) {
+        if (!m[0].length) { g.lastIndex++; continue; }
+        const a = m.index;
+        const b = a + m[0].length;
+        const inDate = dates.some((d) => a < d.end && b > d.at);
+        if (!inDate && !found.some((f) => a < f.end && b > f.at)) found.push({ kind, at: a, end: b });
+      }
+    }
+    found.sort((x, y) => x.at - y.at);
+    if (!line.trim()) continue;
+    // Dates en tête de ligne (avant tout libellé) : elles répondent aux libellés de la ligne d'avant.
+    const lead = dates.filter((d) => !found.length || d.end <= found[0].at);
+    // « Date de délivrance / Date of issue » : deux libellés pour une seule colonne.
+    const strong = pending.filter((p, i) => p.kind !== 'weak' && p.kind !== pending[i - 1]?.kind);
+    if (strong.length && lead.length && (strong.length === 1 || strong.length === lead.length)) {
+      strong.forEach((p, i) => { if (lead[i]) { out[p.kind].push(lead[i].iso); lead[i].used = true; } });
+    }
+    pending = [];
+    found.forEach((f, i) => {
+      const next = found[i + 1]?.at ?? Infinity;
+      const d = dates.find((x) => !x.used && x.at >= f.end && x.at < next && x.at - f.end <= 50);
+      if (d) { d.used = true; out[f.kind].push(d.iso); }
+      else if (!dates.some((x) => x.at >= f.end)) pending.push(f);
+    });
+    const person = PERSON_LINE.test(line);
+    for (const d of dates) if (!d.used) (person ? out.birth : out.free).push(d.iso);
+  }
+  return out;
 }
 
-// Date du document : après un libellé (« le », « fait le », « date de l'examen »…), sinon
-// la première date plausible qui n'est pas la date de naissance.
+function birthDateFromText(T) {
+  return labelledDates(T).birth[0] ?? '';
+}
+
+// Date du document (santé) : après un libellé (« fait le », « prélevé le »…), puis après
+// « le », sinon la plus récente des dates restantes. Jamais la date de naissance.
 function documentDate(T, birth, now = new Date()) {
   const today = now.toISOString().slice(0, 10);
+  const L = labelledDates(T);
   const ok = (iso) => iso && iso !== birth && iso <= today && iso >= '1950-01-01';
-  const labels = /DATE DE L.?EXAMEN|DATE DU PRELEVEMENT|PRELEVE LE|DATE DE SORTIE|DATE DE CONSULTATION|FAIT A [A-Z' -]{2,30}LE|FAIT LE|EDITE LE|\bLE\b/g;
-  let m;
-  while ((m = labels.exec(T))) {
-    const d = allDates(T.slice(m.index, m.index + 45))[0];
-    if (d && d.at <= 30 && ok(d.iso)) return d.iso;
-  }
-  return allDates(T).find((d) => ok(d.iso))?.iso ?? '';
+  const pick = L.doc.find(ok) || L.weak.find(ok);
+  if (pick) return pick;
+  return L.free.filter(ok).sort().pop() ?? '';
 }
 
 // ---------- Titulaire ----------
@@ -715,7 +769,7 @@ export function analyzeTexts(texts, members = []) {
     let type = mrz.type;
     if (type === 'cni' && kw === 'sejour') type = 'sejour';
     if (type === 'sejour' && kw === 'cni') type = 'cni';
-    const { issueDate } = datesFromText(T, type);
+    const { issueDate } = datesFromText(T, type, mrz.birthDate);
     return {
       type,
       module: 'identite',
@@ -741,7 +795,10 @@ export function analyzeTexts(texts, members = []) {
 
   // Un document clairement médical l'emporte sur une simple mention (« carte Vitale »…).
   if (health && (!kwFuzzy || (health.score >= 3 && health.context >= 2))) {
-    const birthDate = birthDateFromText(T);
+    let birthDate = birthDateFromText(T);
+    let issueDate = documentDate(T, birthDate);
+    // Naissance « après » le document : les deux ont été inversés (colonnes mal lues).
+    if (birthDate && issueDate && birthDate > issueDate) [birthDate, issueDate] = [issueDate, birthDate];
     const doctor = withAccents(doctorFromText(T), all);
     const facility = facilityFromText(T);
     let label = HEALTH_LABELS[health.type];
@@ -758,14 +815,14 @@ export function analyzeTexts(texts, members = []) {
       number: '',
       holderName: holder,
       birthDate,
-      issueDate: documentDate(T, birthDate),
+      issueDate,
       expiryDate: '',
       ownerId: owner(),
     };
   }
 
   if (kwFuzzy) {
-    const { issueDate, expiryDate } = datesFromText(T, kwFuzzy);
+    const { issueDate, expiryDate, birthDate } = datesFromText(T, kwFuzzy);
     return {
       type: kwFuzzy,
       module: 'identite',
@@ -773,6 +830,7 @@ export function analyzeTexts(texts, members = []) {
       source: 'texte',
       number: numberFromText(T, kwFuzzy),
       holderName: holder,
+      birthDate,
       issueDate,
       expiryDate,
       ownerId: owner(),

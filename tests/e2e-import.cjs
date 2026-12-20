@@ -178,6 +178,42 @@ const passportHTML = (m) => `<body style="margin:0;height:100vh;background:#2a20
     await page.locator('.file-thumb img').waitFor({ timeout: 15000 });
     step('4 documents chiffrés et enregistrés, correction conservée, fichier joint');
 
+    // Valider un par un : bouton sur chaque fiche, puis mode « Un par un ».
+    await page.goto(`${BASE}#/import`);
+    await page.getByRole('heading', { name: 'Ajoutez vos documents' }).waitFor();
+    await page.getByLabel('Choisir des photos ou des PDF').setInputFiles([
+      { name: 'ordo-khadija.pdf', mimeType: 'application/pdf', buffer: textPdf(['Docteur Claire MARTIN', 'Medecine generale', 'Patiente : ZIZI Khadija DDN : 02/05/1958', 'ORDONNANCE', 'DOLIPRANE 1000 mg', 'Lyon 14/03/2025']) },
+      { name: 'cr-cardio.pdf', mimeType: 'application/pdf', buffer: textPdf(['Dr Anne LEROY - Cardiologue', 'COMPTE RENDU DE CONSULTATION', 'Patient : M. BENALI Karim', 'Date de naissance   Date de consultation', '12/03/1985   09/10/2025', 'Examen cardiovasculaire normal']) },
+      { name: 'facture-edf.pdf', mimeType: 'application/pdf', buffer: textPdf(['EDF', 'FACTURE', 'Montant 84,20 EUR']) },
+    ]);
+    await page.getByRole('button', { name: /Valider et enregistrer 3 documents/ }).waitFor({ timeout: 60000 });
+    assert.equal(await val('ordo-khadija.pdf', 'issueDate'), '2025-03-14');
+    assert.equal(await val('cr-cardio.pdf', 'issueDate'), '2025-10-09');
+    step('dates : « DDN » et colonnes, la date de naissance n’est pas prise pour la date du document');
+
+    await card('facture-edf.pdf').getByRole('button', { name: 'Enregistrer ce document' }).click();
+    await page.getByText('« facture-edf.pdf » enregistré. Encore 2 à valider.').waitFor();
+    assert.equal(await page.locator('.imp-card').count(), 2);
+    await page.getByRole('button', { name: /Valider et enregistrer 2 documents/ }).waitFor();
+    step('« Enregistrer ce document » : une fiche enregistrée seule, les autres attendent');
+
+    await page.getByRole('button', { name: 'Un par un' }).click();
+    await page.getByText('Document 1 sur 2').waitFor();
+    assert.equal(await page.locator('.imp-card').count(), 1);
+    await page.waitForTimeout(3800); // le message « enregistré » s'efface
+    await page.screenshot({ path: path.join(SHOTS, '44-import-un-par-un.png') });
+    await page.getByRole('button', { name: 'Document suivant' }).click();
+    await page.getByText('Document 2 sur 2').waitFor();
+    await page.getByRole('button', { name: 'Document précédent' }).click();
+    await page.getByText('Document 1 sur 2').waitFor();
+    const first = await page.locator('.imp-card .imp-name strong').innerText();
+    await page.getByRole('button', { name: 'Enregistrer et suivant' }).click();
+    await page.getByText(`« ${first} » enregistré. Encore 1 à valider.`).waitFor();
+    await page.getByText('Document 1 sur 1').waitFor();
+    await page.getByRole('button', { name: 'Ne pas importer' }).click();
+    await page.getByText('2 documents enregistrés.').waitFor({ timeout: 15000 });
+    step('mode « Un par un » : navigation, « Enregistrer et suivant », « Ne pas importer », fin de l’import');
+
     // Écran verrouillé → « Effacer ce coffre et recommencer » → retour à l'accueil de bienvenue.
     await page.getByRole('button', { name: 'Verrouiller le coffre' }).click();
     await page.getByRole('link', { name: /Effacer ce coffre et recommencer/ }).click();

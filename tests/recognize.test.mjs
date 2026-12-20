@@ -268,3 +268,60 @@ test('ancienne carte : un caractère isolé dans le remplissage n’entre pas da
   assert.equal(r.surname, 'Zizi');
   assert.equal(r.givenNames, 'Karim');
 });
+
+// ---------- Date de naissance ≠ date du document ----------
+
+test('dates : « DDN » et date du document sans « le »', () => {
+  const r = analyzeTexts(['LABORATOIRE DE BIOLOGIE MÉDICALE\nPatiente : ZIZI Khadija DDN : 02/05/1958\nVilleurbanne 12/09/2025\nHÉMOGRAMME\nHémoglobine 13,2 g/dl']);
+  assert.equal(r.birthDate, '1958-05-02');
+  assert.equal(r.issueDate, '2025-09-12');
+  assert.equal(r.holderName, 'Zizi Khadija'); // « DDN » ne fait pas partie du nom
+});
+
+test('dates : libellés en colonnes, valeurs sur la ligne suivante (dans les deux ordres)', () => {
+  const a = analyzeTexts(['LABORATOIRE DE BIOLOGIE MÉDICALE\nMadame ZIZI Khadija\nDate de prélèvement   Date de naissance\n12/09/2025   02/05/1958\nHÉMOGRAMME']);
+  assert.equal(a.birthDate, '1958-05-02');
+  assert.equal(a.issueDate, '2025-09-12');
+  const b = analyzeTexts(['LABORATOIRE DE BIOLOGIE MÉDICALE\nMadame ZIZI Khadija\nDate de naissance   Date de prélèvement\n02/05/1958   12/09/2025\nHÉMOGRAMME']);
+  assert.equal(b.birthDate, '1958-05-02');
+  assert.equal(b.issueDate, '2025-09-12');
+});
+
+test('dates : « Née Ie » mal lu, « Date naiss. », libellé seul sur sa ligne', () => {
+  const a = analyzeTexts(['Docteur Claire MARTIN\nMédecine générale\nMme ZIZI Khadija Née Ie 02/05/1958\nORDONNANCE\nDOLIPRANE 1000 mg\nLyon 14/03/2025']);
+  assert.equal(a.birthDate, '1958-05-02');
+  assert.equal(a.issueDate, '2025-03-14');
+  const b = analyzeTexts(['CENTRE D’IMAGERIE MÉDICALE\nCOMPTE RENDU\nÉCHOGRAPHIE ABDOMINALE\nDate naiss. : 02/05/1958\nDate de l’examen :\n12/09/2025\nConclusion : examen normal']);
+  assert.equal(b.birthDate, '1958-05-02');
+  assert.equal(b.issueDate, '2025-09-12');
+});
+
+test('dates : date seule sur la ligne du patient = naissance ; la plus récente sinon', () => {
+  const r = analyzeTexts(['LABORATOIRE DE BIOLOGIE MÉDICALE\nMme ZIZI Khadija 02/05/1958\nHÉMOGRAMME\nAntériorité 03/02/2024\n12/09/2025\nHémoglobine 13,2 g/dl']);
+  assert.equal(r.issueDate, '2025-09-12');
+  assert.equal(r.birthDate, '1958-05-02');
+});
+
+test('dates : la date du document n’est jamais la date de naissance, même seule', () => {
+  const r = analyzeTexts(['ORDONNANCE\nDocteur Claire MARTIN\nMadame ZIZI Khadija née le 02/05/1958\nDOLIPRANE 1000 mg']);
+  assert.equal(r.birthDate, '1958-05-02');
+  assert.equal(r.issueDate, '');
+});
+
+test('dates : carte d’identité lue sans bande MRZ, en colonnes et bilingue', () => {
+  const a = analyzeTexts(['CARTE NATIONALE D’IDENTITÉ\nDate de naissance   Date de délivrance\n12 03 1985   05 06 2015\nDate d’expir. 04 06 2030']);
+  assert.equal(a.birthDate, '1985-03-12');
+  assert.equal(a.issueDate, '2015-06-05');
+  assert.equal(a.expiryDate, '2030-06-04');
+  const b = analyzeTexts(['PASSEPORT\nDate de naissance / Date of birth\n12 03 1985\nDate de délivrance / Date of issue\n05 06 2015\nDate d’expiration / Date of expiry\n04 06 2025']);
+  assert.equal(b.birthDate, '1985-03-12');
+  assert.equal(b.issueDate, '2015-06-05');
+  assert.equal(b.expiryDate, '2025-06-04');
+});
+
+test('dates : permis, rubrique 3 (naissance) jamais prise pour 4a', () => {
+  const r = analyzeTexts(['PERMIS DE CONDUIRE\n1. BENALI\n2. KARIM\n3. 12.03.1985 PARIS\n4a. 4c. PRÉFECTURE\n05.07.2019\n4b. 05.07.2034'], members);
+  assert.equal(r.birthDate, '1985-03-12');
+  assert.notEqual(r.issueDate, '1985-03-12');
+  assert.equal(r.expiryDate, '2034-07-05');
+});

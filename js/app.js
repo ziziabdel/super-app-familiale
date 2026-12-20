@@ -1357,7 +1357,7 @@ function viewSettings() {
 // ---------- Import groupé avec analyse automatique ----------
 
 // File d'attente gardée en mémoire tant que l'écran d'import est ouvert.
-const importer = { items: [], running: false, visibility: null, decisions: new Map() };
+const importer = { items: [], running: false, visibility: null, decisions: new Map(), step: false, cursor: 0, saved: 0, modules: new Set() };
 
 // Nom lu sur le document (clé commune aux documents d'une même personne).
 const readNameKey = (item) => (item.result?.holderName ? norm(item.result.holderName).trim() : '');
@@ -1554,7 +1554,8 @@ function importCard(item, i) {
       }
       <label class="imp-wide">Intitulé<input data-f="title" value="${esc(f.title)}" maxlength="80" placeholder="Facultatif"></label>
     </div>
-    ${item.result?.futureModule ? `<p class="hint">Ressemble à : ${esc(item.result.titleHint)}. L’espace « ${esc(item.result.futureModule)} » arrive bientôt ; rangé dans « Autre document » en attendant.</p>` : ''}`
+    ${item.result?.futureModule ? `<p class="hint">Ressemble à : ${esc(item.result.titleHint)}. L’espace « ${esc(item.result.futureModule)} » arrive bientôt ; rangé dans « Autre document » en attendant.</p>` : ''}
+    ${importer.step ? '' : `<div class="imp-one"><button type="button" class="btn small primary" data-imp-one>${ICON.check}<span>Enregistrer ce document</span></button></div>`}`
         : ''
     }
   </article>`;
@@ -1579,27 +1580,58 @@ function viewImport(params) {
     <section id="imp-list-wrap" hidden>
       <div class="section-head"><h2>À valider <span class="count-pill" id="imp-count"></span></h2>
         <label class="imp-vis">Visible par<select id="imp-vis">${groups().map((g) => `<option value="${esc(g.id)}" ${g.id === importer.visibility ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label></div>
-      <p class="hint imp-help">Décochez « Importer » pour laisser un document de côté. Le choix de la personne vaut pour les autres documents au même nom.</p>
+      <div class="imp-mode" role="group" aria-label="Façon de valider">
+        <button type="button" class="chip" data-imp-mode="list">Tout voir</button>
+        <button type="button" class="chip" data-imp-mode="step">Un par un</button>
+      </div>
+      <p class="hint imp-help" id="imp-help"></p>
       <div id="imp-list" class="imp-list"></div>
       <p class="imp-cancel"><button type="button" class="btn small danger" id="imp-cancel">Annuler l’import</button></p>
     </section>
-    <div class="imp-bar" id="imp-bar" hidden><button type="button" class="btn primary big" id="imp-save"></button></div>
+    <div class="imp-bar" id="imp-bar" hidden>
+      <div class="imp-step-actions" id="imp-step-actions" hidden>
+        <button type="button" class="btn" id="imp-drop">Ne pas importer</button>
+        <button type="button" class="btn primary" id="imp-next"></button>
+      </div>
+      <button type="button" class="btn primary big" id="imp-save"></button>
+    </div>
     <p class="manual-link">Pas de fichier ? <a href="#/doc/new">Saisir un document à la main</a></p>
   `,
     { back: '#/' },
   );
   const list = document.getElementById('imp-list');
   const itemOf = (el) => importer.items[Number(el.closest('.imp-card')?.dataset.i)];
+  const current = () => importer.items[importer.cursor];
+  const stepNav = () => {
+    const n = importer.items.length;
+    const i = importer.cursor;
+    return `<div class="imp-stepnav">
+      <button type="button" class="icon-btn" data-imp-go="-1" ${i <= 0 ? 'disabled' : ''} aria-label="Document précédent">‹</button>
+      <strong>Document ${i + 1} sur ${n}</strong>
+      <button type="button" class="icon-btn" data-imp-go="1" ${i >= n - 1 ? 'disabled' : ''} aria-label="Document suivant">›</button>
+    </div>`;
+  };
   const renderAll = () => {
     document.getElementById('imp-list-wrap').hidden = !importer.items.length;
     document.getElementById('imp-count').textContent = importer.items.length;
-    list.innerHTML = importer.items.map(importCard).join('');
+    importer.cursor = Math.max(0, Math.min(importer.cursor, importer.items.length - 1));
+    const step = importer.step && importer.items.length > 0;
+    for (const b of document.querySelectorAll('[data-imp-mode]')) {
+      const on = (b.dataset.impMode === 'step') === importer.step;
+      b.setAttribute('aria-pressed', String(on));
+      b.classList.toggle('on', on);
+    }
+    document.getElementById('imp-help').textContent = importer.step
+      ? 'Vérifiez ce document, puis « Enregistrer et suivant ». Les flèches permettent d’y revenir plus tard.'
+      : 'Enregistrez chaque document avec son bouton, ou tous d’un coup en bas. Décochez « Importer » pour en laisser un de côté. Le choix de la personne vaut pour les autres documents au même nom.';
+    const ok = importer.items.filter((x) => x.status === 'done' && x.fields.include).length;
+    const all = ok > 1 ? `<p class="imp-all"><button type="button" class="btn small" data-imp-all>Tout enregistrer d’un coup (${ok})</button></p>` : '';
+    list.innerHTML = step ? stepNav() + importCard(current(), importer.cursor) + all : importer.items.map(importCard).join('');
     updateBar();
   };
   const updateCard = (item) => {
     const el = document.getElementById(`imp-${item.id}`);
-    if (!el) return;
-    el.outerHTML = importCard(item, importer.items.indexOf(item));
+    if (el) el.outerHTML = importCard(item, importer.items.indexOf(item));
     updateBar();
   };
   const updateBar = () => {
@@ -1608,8 +1640,24 @@ function viewImport(params) {
     const ok = importer.items.filter((x) => x.status === 'done' && x.fields.include);
     const pending = importer.items.filter((x) => x.status === 'wait' || x.status === 'busy').length;
     bar.hidden = !importer.items.length;
+    const stepBox = document.getElementById('imp-step-actions');
+    const cur = importer.step ? current() : null;
+    stepBox.hidden = !cur;
+    if (cur) {
+      const ready = cur.status === 'done';
+      const keep = ready && cur.fields.include;
+      const last = importer.cursor >= importer.items.length - 1;
+      const next = document.getElementById('imp-next');
+      next.disabled = !ready;
+      next.innerHTML = !ready
+        ? '<span class="spinner tiny" aria-hidden="true"></span><span>Analyse en cours…</span>'
+        : keep
+          ? `${ICON.check}<span>${importer.items.length > 1 ? 'Enregistrer et suivant' : 'Enregistrer'}</span>`
+          : `<span>${last ? 'Terminer' : 'Suivant'}</span>`;
+    }
     const btn = document.getElementById('imp-save');
     btn.disabled = pending > 0 || !ok.length;
+    btn.hidden = !!cur;
     btn.innerHTML = pending
       ? `<span class="spinner tiny" aria-hidden="true"></span><span>Analyse en cours (${importer.items.length - pending}/${importer.items.length})…</span>`
       : ok.length
@@ -1718,17 +1766,33 @@ function viewImport(params) {
   document.getElementById('imp-scan').addEventListener('click', scan);
   document.getElementById('imp-vis').addEventListener('change', (e) => (importer.visibility = e.target.value));
   document.getElementById('imp-cancel').addEventListener('click', () => {
-    if (!confirm('Annuler l’import ? Les documents de la liste ne seront pas enregistrés.')) return;
+    const done = importer.saved;
+    if (!confirm(`Annuler l’import ? Les documents de la liste ne seront pas enregistrés.${done ? ` Les ${done > 1 ? `${done} déjà enregistrés restent` : 'document déjà enregistré reste'} dans le coffre.` : ''}`)) return;
     for (const x of importer.items) if (x.thumbUrl) URL.revokeObjectURL(x.thumbUrl);
     importer.items = [];
     importer.decisions.clear();
+    resetSession();
     renderAll();
-    toast('Import annulé : rien n’a été enregistré.');
+    toast(done ? `Import arrêté : ${done} document${done > 1 ? 's' : ''} enregistré${done > 1 ? 's' : ''}, le reste abandonné.` : 'Import annulé : rien n’a été enregistré.');
   });
 
   const refresh = (items) => items.forEach(updateCard);
 
   list.addEventListener('click', (e) => {
+    const go1 = e.target.closest('[data-imp-go]');
+    if (go1) {
+      importer.cursor += Number(go1.dataset.impGo);
+      renderAll();
+      document.getElementById('imp-list-wrap').scrollIntoView({ block: 'start' });
+      return;
+    }
+    if (e.target.closest('[data-imp-all]')) return document.getElementById('imp-save').click();
+    const one = e.target.closest('[data-imp-one]');
+    if (one) {
+      const item = itemOf(one);
+      if (item) saveOne(item, one);
+      return;
+    }
     const viewBtn = e.target.closest('[data-imp-view]');
     if (viewBtn) {
       const item = itemOf(viewBtn);
@@ -1783,59 +1847,136 @@ function viewImport(params) {
     if (field && item?.fields) item.fields[field] = e.target.value;
   });
 
+  function resetSession() {
+    importer.saved = 0;
+    importer.modules = new Set();
+    importer.cursor = 0;
+  }
+  // Fin de l'import : vers l'espace des documents enregistrés.
+  const finish = (extra = '') => {
+    const n = importer.saved;
+    const mods = importer.modules;
+    importer.items = [];
+    importer.decisions.clear();
+    resetSession();
+    toast(`${n} document${n > 1 ? 's enregistrés' : ' enregistré'}${extra}.`, 'success');
+    go(mods.size === 1 ? `#/module/${[...mods][0]}` : '#/');
+  };
+  const missingPerson = (x) => x.fields.ownerId === NEW_PERSON && (!x.fields.newName.trim() || !x.fields.newRelation);
+  const askPerson = (x) => {
+    document.getElementById(`imp-${x.id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    toast(`« ${x.file.name} » : indiquez le nom et le lien de parenté de la personne concernée.`, 'error');
+  };
+  const saveItem = async (item) => {
+    const prepared = item.fromScan
+      ? { bytes: new Uint8Array(await item.file.arrayBuffer()), mime: item.file.type, name: item.file.name, sha: item.sha }
+      : { ...(await prepareBytes(item.file)), sha: item.sha };
+    const meta = await encryptAndStore(prepared);
+    const f = item.fields;
+    const ownerId = f.ownerId === NEW_PERSON ? await ensureMember(f.newName, f.newRelation) : f.ownerId;
+    const health = isHealth(f.type);
+    importer.modules.add(moduleOfType(f.type));
+    await save({
+      id: uid(),
+      kind: 'doc',
+      module: moduleOfType(f.type),
+      createdAt: new Date().toISOString(),
+      type: f.type,
+      specialty: health ? f.specialty : '',
+      ownerId,
+      title: f.title.trim(),
+      number: health ? '' : f.number.trim(),
+      issuer: f.issuer.trim(),
+      issueDate: f.issueDate,
+      expiryDate: health ? '' : f.expiryDate,
+      visibility: importer.visibility,
+      notes: '',
+      files: [meta],
+      ...(item.sig && { sig: item.sig }),
+    });
+    importer.items = importer.items.filter((x) => x !== item);
+    if (item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
+    importer.saved++;
+  };
+
+  // Un seul document : il quitte la liste, les autres attendent.
+  async function saveOne(item, btn) {
+    if (item.status !== 'done' || !item.fields.include) return;
+    if (missingPerson(item)) return askPerson(item);
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner tiny" aria-hidden="true"></span><span>Enregistrement…</span>';
+    try {
+      await saveItem(item);
+    } catch (err) {
+      console.error(err);
+      toast(`Impossible d’enregistrer « ${item.file.name} ».`, 'error');
+      return renderAll();
+    }
+    if (!importer.items.length) return finish();
+    const left = importer.items.length;
+    toast(`« ${item.file.name} » enregistré. Encore ${left} à valider.`, 'success');
+    renderAll();
+    if (!importer.step) document.getElementById('imp-list-wrap')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
+
   document.getElementById('imp-save').addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     const ready = importer.items.filter((x) => x.status === 'done' && x.fields.include);
     if (!ready.length) return;
     const skipped = importer.items.length - ready.length;
-    const missing = ready.find((x) => x.fields.ownerId === NEW_PERSON && (!x.fields.newName.trim() || !x.fields.newRelation));
+    const missing = ready.find(missingPerson);
     if (missing) {
-      document.getElementById(`imp-${missing.id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      return toast(`« ${missing.file.name} » : indiquez le nom et le lien de parenté de la personne concernée.`, 'error');
+      if (importer.step) {
+        importer.cursor = importer.items.indexOf(missing);
+        renderAll();
+      }
+      return askPerson(missing);
     }
     btn.disabled = true;
     btn.innerHTML = '<span class="spinner tiny" aria-hidden="true"></span><span>Chiffrement et enregistrement…</span>';
-    const modulesSaved = new Set();
     try {
-      for (const item of ready) {
-        const prepared = item.fromScan
-          ? { bytes: new Uint8Array(await item.file.arrayBuffer()), mime: item.file.type, name: item.file.name, sha: item.sha }
-          : { ...(await prepareBytes(item.file)), sha: item.sha };
-        const meta = await encryptAndStore(prepared);
-        const f = item.fields;
-        const ownerId = f.ownerId === NEW_PERSON ? await ensureMember(f.newName, f.newRelation) : f.ownerId;
-        const health = isHealth(f.type);
-        modulesSaved.add(moduleOfType(f.type));
-        await save({
-          id: uid(),
-          kind: 'doc',
-          module: moduleOfType(f.type),
-          createdAt: new Date().toISOString(),
-          type: f.type,
-          specialty: health ? f.specialty : '',
-          ownerId,
-          title: f.title.trim(),
-          number: health ? '' : f.number.trim(),
-          issuer: f.issuer.trim(),
-          issueDate: f.issueDate,
-          expiryDate: health ? '' : f.expiryDate,
-          visibility: importer.visibility,
-          notes: '',
-          files: [meta],
-          ...(item.sig && { sig: item.sig }),
-        });
-        importer.items = importer.items.filter((x) => x !== item);
-      }
+      for (const item of ready) await saveItem(item);
       // Les documents décochés sont abandonnés : l'import est terminé.
-      importer.items = [];
-      importer.decisions.clear();
-      toast(`${ready.length} document${ready.length > 1 ? 's enregistrés' : ' enregistré'}${skipped ? ` · ${skipped} non importé${skipped > 1 ? 's' : ''}` : ''}.`, 'success');
-      go(modulesSaved.size === 1 ? `#/module/${[...modulesSaved][0]}` : '#/');
+      finish(skipped ? ` · ${skipped} non importé${skipped > 1 ? 's' : ''}` : '');
     } catch (err) {
       console.error(err);
       toast("Impossible d'enregistrer ces documents.", 'error');
       renderAll();
     }
+  });
+
+  // Mode « un par un »
+  for (const b of document.querySelectorAll('[data-imp-mode]'))
+    b.addEventListener('click', () => {
+      importer.step = b.dataset.impMode === 'step';
+      renderAll();
+      document.getElementById('imp-list-wrap').scrollIntoView({ block: 'start' });
+    });
+  document.getElementById('imp-next').addEventListener('click', async (e) => {
+    const item = current();
+    if (!item || item.status !== 'done') return;
+    if (item.fields.include) return saveOne(item, e.currentTarget);
+    // Laissé de côté : on passe au suivant ; au dernier, l'import se termine.
+    if (importer.cursor < importer.items.length - 1) {
+      importer.cursor++;
+      return renderAll();
+    }
+    const kept = importer.items.filter((x) => x.status === 'done' && x.fields.include);
+    if (kept.length) {
+      importer.cursor = importer.items.indexOf(kept[0]);
+      renderAll();
+      return toast(`Il reste ${kept.length} document${kept.length > 1 ? 's' : ''} à enregistrer.`);
+    }
+    if (importer.saved) return finish(` · ${importer.items.length} non importé${importer.items.length > 1 ? 's' : ''}`);
+    toast('Aucun document à enregistrer.');
+  });
+  document.getElementById('imp-drop').addEventListener('click', () => {
+    const item = current();
+    if (!item) return;
+    if (item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
+    importer.items = importer.items.filter((x) => x !== item);
+    if (!importer.items.length && importer.saved) return finish();
+    renderAll();
   });
 
   renderAll();

@@ -620,3 +620,17 @@ textarea { font-size: max(16px, 1rem) !important; }
 /* Import : voir le fichier pour vérifier les informations lues */
 .imp-view { display: inline-flex; align-items: center; gap: 0.4rem; align-self: flex-start; min-height: 40px; margin-top: 0.5rem; padding: 0 0.2rem; border: 0; background: none; color: var(--primary); font: inherit; font-weight: 600; font-size: 0.9rem; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 .imp-view svg { width: 18px; height: 18px; }
+/* Validation un par un */
+.imp-mode { display: flex; gap: 0.45rem; margin: 0 0 0.6rem; }
+.imp-one { display: flex; justify-content: flex-end; margin-top: 0.75rem; }
+.imp-one .btn svg { width: 16px; height: 16px; }
+.imp-stepnav { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.2rem 0.1rem 0.1rem; }
+.imp-stepnav strong { font-size: 0.95rem; }
+.imp-stepnav .icon-btn { font-size: 1.6rem; line-height: 1; }
+.imp-stepnav .icon-btn:disabled { opacity: 0.3; }
+.imp-step-actions { display: flex; gap: 0.5rem; }
+.imp-step-actions[hidden], .imp-bar .btn[hidden] { display: none; }
+.imp-step-actions .btn { min-height: 52px; padding: 0.45rem 0.7rem; font-size: 0.93rem; line-height: 1.15; text-align: center; min-width: 0; }
+.imp-step-actions #imp-drop { flex: 0 0 34%; }
+.imp-step-actions .btn.primary { flex: 1; }
+.imp-all { text-align: center; margin: 0.8rem 0 0; }
