@@ -6,7 +6,7 @@ import { openScanner } from './scanner.js';
 import { analyzeTexts } from './recognize.js';
 import { readImages, ocrSupported } from './ocr.js';
 import { sha256, textSignature, findDuplicate } from './dupes.js';
-import { readPdf } from './pdfread.js';
+import { readPdf, renderPdfPages } from './pdfread.js';
 
 const app = document.getElementById('app');
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
@@ -692,37 +692,118 @@ async function addFilesToDoc(doc, files) {
 function openViewer(fileId) {
   const obj = state.fileObjs.get(fileId);
   if (!obj) return;
+  showViewer({ name: obj.file.name, file: obj.file, pages: Promise.resolve([obj.url]) });
+}
+
+// Visionneuse plein écran : une ou plusieurs pages, zoom (pincer, double toucher, boutons),
+// et, à l'import, un rappel des informations lues pour les comparer au document.
+// pages : promesse d'une liste d'adresses d'images (vide : aperçu impossible).
+function showViewer({ name, file, pages, summary = '', onClose }) {
   document.querySelector('.viewer')?.remove();
-  const share = canShareFiles([obj.file]);
+  const share = file && canShareFiles([file]);
+  const fileUrl = file ? URL.createObjectURL(file) : '';
   const el = document.createElement('div');
   el.className = 'viewer';
   el.setAttribute('role', 'dialog');
   el.setAttribute('aria-modal', 'true');
-  el.setAttribute('aria-label', obj.file.name);
+  el.setAttribute('aria-label', name);
   el.innerHTML = `
     <div class="viewer-top">
       <button class="viewer-btn" data-v="close" aria-label="Fermer">✕</button>
-      <span class="viewer-name">${esc(obj.file.name)}</span>
-      ${share
+      <span class="viewer-name">${esc(name)}</span>
+      ${!file ? '' : share
         ? `<button class="viewer-btn" data-v="share">${ICON.download}<span>Enregistrer</span></button>`
-        : `<a class="viewer-btn" href="${obj.url}" download="${esc(obj.file.name)}">${ICON.download}<span>Télécharger</span></a>`}
+        : `<a class="viewer-btn" href="${fileUrl}" download="${esc(name)}">${ICON.download}<span>Télécharger</span></a>`}
     </div>
-    <div class="viewer-body"><img src="${obj.url}" alt="${esc(obj.file.name)}"></div>`;
+    <div class="viewer-body"><div class="viewer-pages"><p class="viewer-msg"><span class="spinner tiny" aria-hidden="true"></span> Préparation de l’aperçu…</p></div></div>
+    <div class="viewer-zoom" hidden>
+      <button class="viewer-btn" data-v="out" aria-label="Dézoomer">−</button>
+      <button class="viewer-btn" data-v="fit" aria-label="Taille normale"><span data-zoom>100 %</span></button>
+      <button class="viewer-btn" data-v="in" aria-label="Zoomer">+</button>
+    </div>
+    ${summary ? `<div class="viewer-summary"><strong>Informations lues</strong><div>${summary}</div><button class="btn small" data-v="close">Fermer et corriger</button></div>` : ''}`;
+  const body = el.querySelector('.viewer-body');
+  const wrap = el.querySelector('.viewer-pages');
+  let zoom = 1;
+  // Zoom autour d'un point (coordonnées dans la zone visible) : ce point reste sous le doigt.
+  const setZoom = (z, cx = body.clientWidth / 2, cy = body.clientHeight / 2) => {
+    const next = Math.min(5, Math.max(1, z));
+    const k = next / zoom;
+    const x = (body.scrollLeft + cx) * k - cx;
+    const y = (body.scrollTop + cy) * k - cy;
+    zoom = next;
+    wrap.style.width = `${zoom * 100}%`;
+    body.scrollLeft = x;
+    body.scrollTop = y;
+    el.querySelector('[data-zoom]').textContent = `${Math.round(zoom * 100)} %`;
+  };
+  let pinch = null;
+  let lastTap = 0;
+  body.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 2) {
+      const [a, b] = e.touches;
+      const r = body.getBoundingClientRect();
+      pinch = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), z: zoom, cx: (a.clientX + b.clientX) / 2 - r.left, cy: (a.clientY + b.clientY) / 2 - r.top };
+    }
+  }, { passive: true });
+  body.addEventListener('touchmove', (e) => {
+    if (!pinch || e.touches.length !== 2) return;
+    e.preventDefault();
+    const [a, b] = e.touches;
+    setZoom((pinch.z * Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)) / pinch.d, pinch.cx, pinch.cy);
+  }, { passive: false });
+  body.addEventListener('touchend', (e) => {
+    if (pinch && e.touches.length < 2) {
+      pinch = null;
+      return;
+    }
+    if (e.changedTouches.length !== 1 || e.touches.length) return;
+    const now = Date.now();
+    if (now - lastTap < 300) {
+      const t = e.changedTouches[0];
+      const r = body.getBoundingClientRect();
+      setZoom(zoom > 1 ? 1 : 2.5, t.clientX - r.left, t.clientY - r.top);
+      lastTap = 0;
+    } else lastTap = now;
+  });
+  body.addEventListener('dblclick', (e) => {
+    const r = body.getBoundingClientRect();
+    setZoom(zoom > 1 ? 1 : 2.5, e.clientX - r.left, e.clientY - r.top);
+  });
   const close = () => {
     el.remove();
+    if (fileUrl) URL.revokeObjectURL(fileUrl);
     document.body.classList.remove('no-scroll');
     document.removeEventListener('keydown', onKey);
+    onClose?.();
   };
   const onKey = (e) => e.key === 'Escape' && close();
   el.addEventListener('click', (e) => {
     const v = e.target.closest('[data-v]')?.dataset.v;
-    if (v === 'close' || e.target.classList.contains('viewer-body')) close();
-    if (v === 'share') shareFiles([obj.file]);
+    if (v === 'close') close();
+    if (v === 'share') shareFiles([file]);
+    if (v === 'in') setZoom(zoom * 1.5);
+    if (v === 'out') setZoom(zoom / 1.5);
+    if (v === 'fit') setZoom(1);
   });
   document.addEventListener('keydown', onKey);
   document.body.classList.add('no-scroll');
   document.body.appendChild(el);
   el.querySelector('[data-v="close"]').focus();
+  pages
+    .then((urls) => {
+      if (!el.isConnected) return;
+      if (!urls.length) {
+        const open = file && !isTouch() ? ` <a href="${fileUrl}" target="_blank" rel="noopener">Ouvrir le fichier</a>` : '';
+        wrap.innerHTML = `<p class="viewer-msg">Pas d’aperçu pour ce type de fichier (Word, Excel…).${share ? ' Touchez « Enregistrer » pour l’ouvrir avec une autre application.' : open}</p>`;
+        return;
+      }
+      wrap.innerHTML = urls.map((u, i) => `<img src="${u}" alt="${esc(name)}${urls.length > 1 ? ` – page ${i + 1}` : ''}">`).join('');
+      el.querySelector('.viewer-zoom').hidden = false;
+    })
+    .catch(() => {
+      if (el.isConnected) wrap.innerHTML = '<p class="viewer-msg">Impossible d’afficher ce fichier : il est peut-être abîmé ou protégé par un mot de passe.</p>';
+    });
 }
 
 function formatSize(bytes) {
@@ -1356,6 +1437,44 @@ function duplicateNotice(item) {
   return `<div class="imp-reason ${keep ? 'info' : 'warn'} imp-dup"><p>${ICON.alert}<span>${why}${then}</span></p>${view}</div>`;
 }
 
+// Ce que l'import a retenu, rappelé dans la visionneuse pour le comparer au document.
+function importSummary(item) {
+  const f = item.fields;
+  if (item.status !== 'done' || !f) return '';
+  const health = isHealth(f.type);
+  const person =
+    f.ownerId === NEW_PERSON
+      ? `${f.newName || 'Nouvelle personne'} (à ajouter au foyer)`
+      : f.proposal === 'ask'
+        ? `${f.newName} : lu, pas dans votre foyer (pour l’instant : ${memberName(f.ownerId)})`
+        : memberName(f.ownerId);
+  const rows = [
+    ['Type', typeLabel(f.type)],
+    ...(health ? [['Spécialité', specialtyLabel(f.specialty)]] : []),
+    ['Personne', person],
+    ...(health
+      ? [['Date', formatDateFR(f.issueDate)], ['Médecin', f.issuer]]
+      : [['Numéro', f.number], ['Expire le', formatDateFR(f.expiryDate)], ['Délivré le', formatDateFR(f.issueDate)]]),
+  ];
+  return rows.map(([k, v]) => `<span class="viewer-fact${v ? '' : ' empty'}"><small>${esc(k)}</small>${esc(v || 'non trouvé')}</span>`).join('');
+}
+
+// Ouvre le fichier d'un import : photo, pages d'un scan ou d'un PDF.
+function openImportViewer(item) {
+  const temp = [];
+  const urlsOf = (blobs) => blobs.filter(Boolean).map((b) => {
+    const u = URL.createObjectURL(b);
+    temp.push(u);
+    return u;
+  });
+  let pages;
+  if (item.images?.length) pages = Promise.resolve(urlsOf(item.images));
+  else if (item.kind === 'image') pages = Promise.resolve(item.thumbUrl ? [item.thumbUrl] : urlsOf([item.file]));
+  else if (item.kind === 'pdf' || /\.pdf$/i.test(item.file.name)) pages = renderPdfPages(item.file).then((r) => urlsOf(r.images));
+  else pages = Promise.resolve([]);
+  showViewer({ name: item.file.name, file: item.file, pages, summary: importSummary(item), onClose: () => temp.forEach((u) => URL.revokeObjectURL(u)) });
+}
+
 // Doublon : même fichier, même pièce (numéro), même texte, ou même document de santé.
 function detectDuplicate(item) {
   const f = item.fields ?? {};
@@ -1410,11 +1529,12 @@ function importCard(item, i) {
   const specialtyOpts = `<option value="">Non précisée</option>${SPECIALTIES.map((x) => `<option value="${x.id}" ${x.id === f?.specialty ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}`;
   return `<article class="imp-card ${item.status}${skipped ? ' skipped' : ''}" id="imp-${item.id}" data-i="${i}">
     <div class="imp-head">
-      <span class="imp-thumb">${thumb}</span>
+      <button type="button" class="imp-thumb" data-imp-view aria-label="Voir ${esc(item.file.name)}">${thumb}</button>
       <span class="imp-name"><strong>${esc(item.file.name)}</strong><small>${formatSize(item.file.size)}${item.pages > 1 ? ` · ${item.pages} pages` : ''}</small>${importStatus(item)}</span>
       ${ready ? `<label class="imp-keep"><input type="checkbox" data-imp-keep ${f.include ? 'checked' : ''}><span>Importer</span></label>` : ''}
       <button type="button" class="icon-btn" data-imp-remove="${item.id}" aria-label="Retirer ${esc(item.file.name)}">×</button>
     </div>
+    <button type="button" class="imp-view" data-imp-view>${ICON.eye}<span>${ready && !skipped ? 'Voir le fichier pour vérifier' : 'Voir le fichier'}</span></button>
     ${item.dup && ready ? duplicateNotice(item) : ''}
     ${skipped ? '' : importReason(item)}
     ${
@@ -1609,6 +1729,12 @@ function viewImport(params) {
   const refresh = (items) => items.forEach(updateCard);
 
   list.addEventListener('click', (e) => {
+    const viewBtn = e.target.closest('[data-imp-view]');
+    if (viewBtn) {
+      const item = itemOf(viewBtn);
+      if (item) openImportViewer(item);
+      return;
+    }
     const person = e.target.closest('[data-imp-person]');
     if (person) {
       const item = itemOf(person);

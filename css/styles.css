@@ -443,7 +443,7 @@ input.autofilled, select.autofilled { background: var(--gold-soft); border-color
 .imp-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 0.85rem; box-shadow: var(--shadow); }
 .imp-card.error { border-color: color-mix(in srgb, var(--bad) 45%, var(--border)); }
 .imp-head { display: flex; align-items: center; gap: 0.75rem; }
-.imp-thumb { display: grid; place-items: center; width: 56px; height: 70px; flex-shrink: 0; border-radius: 10px; overflow: hidden; background: var(--primary-soft); color: var(--primary); border: 1px solid var(--border); }
+.imp-thumb { padding: 0; font: inherit; cursor: zoom-in; display: grid; place-items: center; width: 56px; height: 70px; flex-shrink: 0; border-radius: 10px; overflow: hidden; background: var(--primary-soft); color: var(--primary); border: 1px solid var(--border); }
 .imp-thumb img { width: 100%; height: 100%; object-fit: cover; }
 .imp-name { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 0.2rem; }
 .imp-name strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.92rem; }
@@ -488,8 +488,22 @@ input.autofilled, select.autofilled { background: var(--gold-soft); border-color
 .viewer-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; font-weight: 600; }
 .viewer-btn { display: inline-flex; align-items: center; gap: 0.35rem; min-height: 44px; min-width: 44px; justify-content: center; padding: 0 0.8rem; border-radius: 12px; border: 1px solid rgba(232, 205, 155, 0.3); background: rgba(255, 255, 255, 0.06); color: #f4efe4; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
 .viewer-btn svg { width: 18px; height: 18px; }
-.viewer-body { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 0.75rem 0.75rem calc(0.75rem + env(safe-area-inset-bottom)); }
-.viewer-body img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; }
+.viewer-body { flex: 1; min-height: 0; overflow: auto; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y; padding: 0.5rem 0.75rem calc(0.75rem + env(safe-area-inset-bottom)); }
+.viewer-pages { width: 100%; margin: 0 auto; display: flex; flex-direction: column; align-items: stretch; gap: 0.75rem; min-height: 100%; justify-content: center; }
+.viewer-pages img { display: block; width: 100%; height: auto; border-radius: 6px; background: #fff; }
+.viewer-msg { margin: auto; max-width: 30rem; text-align: center; color: rgba(244, 239, 228, 0.85); line-height: 1.5; display: flex; gap: 0.5rem; align-items: center; justify-content: center; flex-wrap: wrap; }
+.viewer-msg a { color: #e8cd9b; }
+.viewer-zoom { position: absolute; right: 0.75rem; bottom: calc(0.75rem + env(safe-area-inset-bottom)); display: flex; gap: 0.35rem; z-index: 2; }
+.viewer-zoom .viewer-btn { background: rgba(10, 12, 11, 0.75); backdrop-filter: blur(6px); font-size: 1.15rem; }
+.viewer-zoom [data-v="fit"] { font-size: 0.85rem; min-width: 64px; }
+.viewer-summary { flex-shrink: 0; max-height: 38vh; overflow: auto; background: #15191a; border-top: 1px solid rgba(232, 205, 155, 0.25); padding: 0.7rem 0.85rem calc(0.7rem + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 0.5rem; }
+.viewer-summary > strong { font-size: 0.85rem; color: #e8cd9b; }
+.viewer-summary > div { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.viewer-summary .btn { align-self: flex-start; }
+.viewer-fact { display: inline-flex; flex-direction: column; padding: 0.3rem 0.6rem; border-radius: 10px; background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(232, 205, 155, 0.2); font-size: 0.9rem; line-height: 1.3; }
+.viewer-fact small { font-size: 0.7rem; color: rgba(244, 239, 228, 0.6); }
+.viewer-fact.empty { color: #f0b48c; border-color: rgba(240, 180, 140, 0.4); }
+.viewer:has(.viewer-summary) .viewer-zoom { bottom: auto; top: calc(4rem + env(safe-area-inset-top)); }
 
 /* ---- Messages ---- */
 .toast {
@@ -602,3 +616,7 @@ textarea { font-size: max(16px, 1rem) !important; }
 .chip span { font-size: 0.75rem; color: var(--muted); font-weight: 650; }
 .chip.on { background: var(--primary); border-color: var(--primary); color: var(--on-primary, #fff); }
 .chip.on span { color: inherit; opacity: 0.8; }
+
+/* Import : voir le fichier pour vérifier les informations lues */
+.imp-view { display: inline-flex; align-items: center; gap: 0.4rem; align-self: flex-start; min-height: 40px; margin-top: 0.5rem; padding: 0 0.2rem; border: 0; background: none; color: var(--primary); font: inherit; font-weight: 600; font-size: 0.9rem; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.imp-view svg { width: 18px; height: 18px; }

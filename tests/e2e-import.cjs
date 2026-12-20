@@ -138,6 +138,18 @@ const passportHTML = (m) => `<body style="margin:0;height:100vh;background:#2a20
     assert.equal(await val('contrat_location.docx', 'title'), 'contrat location');
     step('fichier Word : importé sans analyse, intitulé tiré du nom');
 
+    // Voir le fichier avant de valider : pages du PDF, rappel des informations lues.
+    await card('avis-impot-2025.pdf').getByRole('button', { name: 'Voir le fichier pour vérifier' }).click();
+    const pdfView = page.getByRole('dialog', { name: 'avis-impot-2025.pdf' });
+    await pdfView.locator('.viewer-pages img').first().waitFor({ timeout: 20000 });
+    assert.match(await pdfView.locator('.viewer-summary').innerText(), /Autre document/);
+    await pdfView.getByRole('button', { name: 'Fermer et corriger' }).click();
+    assert.equal(await page.locator('.viewer').count(), 0);
+    await card('contrat_location.docx').getByRole('button', { name: 'Voir le fichier pour vérifier' }).click();
+    await page.getByRole('dialog').getByText('Pas d’aperçu pour ce type de fichier').waitFor();
+    await page.getByRole('dialog').getByRole('button', { name: 'Fermer', exact: true }).click();
+    step('voir le fichier avant validation : pages du PDF ; Word sans aperçu, expliqué');
+
     // Correction manuelle d'un champ avant validation.
     await card('permis.jpg').locator('[data-f="number"]').fill('PERMIS-123');
     await card('contrat_location.docx').getByRole('button', { name: /Retirer/ }).click();

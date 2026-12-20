@@ -70,3 +70,23 @@ export async function readPdf(file, { maxPages = 2 } = {}) {
     task.destroy();
   }
 }
+
+// Pages du PDF en images, pour les regarder avant de valider un import.
+export async function renderPdfPages(file, { maxPages = 10, maxSide = 1600 } = {}) {
+  const lib = await getLib();
+  const task = lib.getDocument({
+    data: new Uint8Array(await file.arrayBuffer()),
+    isEvalSupported: false,
+    enableXfa: false,
+    wasmUrl: `${BASE}wasm/`,
+    standardFontDataUrl: `${BASE}standard_fonts/`,
+  });
+  const pdf = await task.promise;
+  try {
+    const images = [];
+    for (let i = 1; i <= Math.min(pdf.numPages, maxPages); i++) images.push(await toBlob(await renderPage(await pdf.getPage(i), maxSide)));
+    return { images, pageCount: pdf.numPages };
+  } finally {
+    task.destroy();
+  }
+}

@@ -75,7 +75,7 @@ async function shoot(browser, html, size, turn = 0) {
   page.on('console', (m) => m.type() === 'error' && !LEPTONICA.test(m.text()) && errors.push(m.text()));
   page.on('dialog', (d) => d.accept());
   const step = (msg) => console.log(`✓ ${msg}`);
-  const card = (name) => page.locator('.imp-card', { hasText: name });
+  const card = (name) => page.locator('.imp-card', { has: page.locator('.imp-name strong', { hasText: name }) });
   const val = (name, f) => card(name).locator(`[data-f="${f}"]`).inputValue();
 
   try {
@@ -130,6 +130,24 @@ async function shoot(browser, html, size, turn = 0) {
     assert.equal(await val('IMG_2041', 'title'), 'Ordonnance – Dr Claire Martin');
     assert.equal(await val('IMG_2041', 'specialty'), 'generale');
     step('ordonnance de travers : type, patient, médecin, date et intitulé lus');
+
+    // Voir la photo pour vérifier : zoom, et rappel de ce qui a été lu (ce qui manque est signalé).
+    await card('IMG_2041').locator('.imp-thumb').click();
+    const view = page.getByRole('dialog', { name: 'IMG_2041.jpg' });
+    await view.locator('.viewer-pages img').waitFor();
+    const facts = await view.locator('.viewer-summary').innerText();
+    for (const t of ['Ordonnance', 'Médecine générale', 'Dr Claire Martin', '14 mars 2025', 'Zizi Mohamed : lu, pas dans votre foyer']) assert.ok(facts.includes(t), `rappel : ${t}`);
+    await view.getByRole('button', { name: 'Zoomer', exact: true }).click();
+    assert.equal(await view.locator('[data-zoom]').innerText(), '150 %');
+    const wide = await view.locator('.viewer-pages').evaluate((n) => n.getBoundingClientRect().width);
+    const box = await view.locator('.viewer-body').evaluate((n) => n.clientWidth);
+    assert.ok(wide > box * 1.3, 'image agrandie');
+    await page.screenshot({ path: path.join(SHOTS, '57-voir-fichier-import.png') });
+    await view.getByRole('button', { name: 'Taille normale' }).click();
+    await page.screenshot({ path: path.join(SHOTS, '58-voir-fichier-rappel.png') });
+    await view.getByRole('button', { name: 'Fermer et corriger' }).click();
+    assert.equal(await page.locator('.viewer').count(), 0);
+    step('photo ouverte depuis la carte : zoom, informations lues rappelées, retour à la carte');
 
     assert.equal(await val('IMG_2042', 'type'), 'analyses');
     assert.match(await card('IMG_2042').locator('.person-suggest').innerText(), /Zizi Khadija/);
