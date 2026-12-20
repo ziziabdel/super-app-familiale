@@ -13,6 +13,8 @@ Cahier des charges : https://claude.ai/artifact/8nLBpP7kMxvViYj1exTLhm
 - Espace « Santé » : ordonnances, analyses, imagerie, comptes rendus, certificats, vaccinations, arrêts de travail, mutuelle, factures de soins. Le type choisi range le document dans le bon espace.
 - Spécialité des documents de santé (médecine générale, cardiologie, orthopédie, kiné, dentaire, analyses, imagerie…) : proposée par la reconnaissance, modifiable, affichée sur la carte et filtrable dans l'espace « Santé ». Pas de badge « Sans échéance » sur un document de santé sans date d'expiration.
 - Import : chaque document a une case « Importer » (décochée, il est laissé de côté). Un import incomplet ou raté dit pourquoi (photo floue ou sombre, type non reconnu, lecture partielle, fichier trop lourd, format non lisible) et propose « Relancer l'analyse », « Reprendre au scanner » ou « Remplacer le fichier ». Bouton « Annuler l'import ». Le lien de parenté choisi pour un nom s'applique aux autres documents du même nom.
+- Doublons : à l'import, un document déjà dans le coffre (ou deux fois dans la même liste) est signalé et décoché, avec un lien vers le document existant ; on peut l'importer quand même. Repérés : même fichier (empreinte SHA-256), même pièce d'identité (type + numéro), même papier repris en photo (texte presque identique et même date), même document de santé (type, date, médecin). Empreinte et signature du texte sont enregistrées dans la fiche, donc chiffrées. Deux ordonnances du même médecin à des dates différentes ne sont pas confondues.
+- Lecture améliorée, mesurée sur 14 photos de téléphone réalistes (flou, ombre, perspective, photo réduite par une messagerie) : 62 informations justes sur 62, contre 30 sur 41 avant sur la première série. Photos lues en 2600 px au lieu de 2000 (moins de mots perdus) ; médecin auteur préféré au chef de service ; spécialité du prescripteur ; ordonnances sans le mot « ordonnance » (kiné, infirmier) ; « Enfant : » ; permis (rubriques 1 et 2) ; bande MRZ corrigée par les chiffres de contrôle (4 lu A, caractère en trop) ; un nom de famille commun ne suffit plus à attribuer un document à un membre.
 - Téléphone : champs en 16 px pour éviter le zoom automatique de l'iPhone, intitulés des cartes sur deux lignes.
 - Reconnaissance des documents médicaux : type (mots-clés tolérants aux fautes de lecture), patient, médecin ou établissement, date du document. Les photos prises à la main sont recadrées, redressées et nettoyées avant lecture, et relues d'un quart de tour si elles sont de côté.
 - « Personne concernée » : choix d'un membre ou « Nouvelle personne » (nom + lien de parenté). Nom lu mais absent du foyer : l'app propose « Ajouter au foyer » ou « Ne pas en tenir compte » (document attribué à la personne choisie dans la liste). Personne ajoutée au foyer à l'enregistrement avec un rôle déduit du lien (père, mère → personne gérée ; fils, fille → enfant ; conjoint → groupe Parents). Lien de parenté aussi dans la fiche membre.
@@ -64,13 +66,13 @@ Pensez à télécharger régulièrement une sauvegarde (Réglages, puis Sauvegar
 ## Tests
 
 ```
-node --test tests/unit.test.mjs tests/scan.test.mjs tests/recognize.test.mjs   # chiffrement, dates, scanner, reconnaissance
+node --test tests/unit.test.mjs tests/scan.test.mjs tests/recognize.test.mjs tests/dupes.test.mjs   # chiffrement, dates, scanner, reconnaissance, doublons
 node tests/e2e.cjs                                    # parcours complet dans un navigateur (Playwright)
 node tests/e2e-scan.cjs                               # scanner : photo de biais → PDF de 2 pages
 node tests/e2e-fichiers.cjs                           # import, visionneuse, enregistrement et téléchargement
 node tests/e2e-reconnaissance.cjs                     # faux passeport et permis : lecture et pré-remplissage
 node tests/e2e-import.cjs                             # import groupé : photos, PDF, Word, scan → 4 documents
-node tests/e2e-sante.cjs                              # ordonnance de travers, analyses de côté → Santé, parents ajoutés
+node tests/e2e-sante.cjs                              # ordonnance de travers, analyses de côté → Santé, parents ajoutés, doublons
 npm test                                              # tout
 ```
 
@@ -90,6 +92,7 @@ Le test de bout en bout vérifie : création du coffre, ajout d'un membre, ajout
 | `js/scanner.js` | Écrans du scanner |
 | `js/scan.js` | Calculs du scanner : bords, redressement, ombres, PDF |
 | `js/recognize.js` | Reconnaissance : bande MRZ, mots-clés, dates, titulaire |
+| `js/dupes.js` | Doublons : empreinte du fichier, signature du texte, comparaison |
 | `js/ocr.js` | Lecture du texte des images, sur l'appareil |
 | `vendor/tesseract/` | Moteur OCR Tesseract.js 7 (Apache 2.0) et modèle français |
 | `js/pdfread.js` | Lecture des PDF : texte, rendu des pages scannées, miniature |

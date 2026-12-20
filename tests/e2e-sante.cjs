@@ -24,6 +24,13 @@ const ORDONNANCE = `<div style="font-size:30px;font-weight:bold">Docteur Claire 
   <div>DOLIPRANE 1000 mg</div><div>1 comprimé matin, midi et soir pendant 5 jours</div>
   <div style="margin-top:24px">KARDEGIC 75 mg</div><div>1 sachet par jour, QSP 3 mois</div>`;
 
+// Autre ordonnance du même médecin pour le même patient : ce n'est PAS un doublon.
+const ORDONNANCE_2 = ORDONNANCE.replace('14/03/2025', '02/06/2025')
+  .replace('DOLIPRANE 1000 mg', 'VENTOLINE 100 µg')
+  .replace('1 comprimé matin, midi et soir pendant 5 jours', '2 bouffées en cas de gêne respiratoire')
+  .replace('KARDEGIC 75 mg', 'SERUM PHYSIOLOGIQUE')
+  .replace('1 sachet par jour, QSP 3 mois', 'lavage de nez 3 fois par jour');
+
 const ANALYSES = `<div style="font-size:28px;font-weight:bold">LABORATOIRE DE BIOLOGIE MÉDICALE</div><div>Site Lyon Centre</div>
   <div style="margin-top:40px">Patiente : Mme ZIZI Khadija</div><div>Née le 02/05/1958</div><div>Prélevé le 03/02/2025</div>
   <div style="font-size:28px;font-weight:bold;margin:40px 0 20px">HÉMOGRAMME</div>
@@ -54,6 +61,9 @@ async function shoot(browser, html, size, turn = 0) {
   const analyses = await shoot(browser, photoHTML(ANALYSES, 2), { width: 1100, height: 1450 }, 1);
   // Photo ratée : page blanche, rien à lire.
   const blank = await shoot(browser, photoHTML('', 3), { width: 1100, height: 1450 });
+  const ordo2 = await shoot(browser, photoHTML(ORDONNANCE_2, 2), { width: 1100, height: 1450 });
+  // Le même papier, photographié une seconde fois (autre angle) : fichier différent, même texte.
+  const ordoBis = await shoot(browser, photoHTML(ORDONNANCE, 3), { width: 1100, height: 1450 });
   fs.writeFileSync(path.join(SHOTS, 'photo-ordonnance.jpg'), ordo);
   fs.writeFileSync(path.join(SHOTS, 'photo-analyses-de-cote.jpg'), analyses);
 
@@ -85,11 +95,21 @@ async function shoot(browser, html, size, turn = 0) {
     await page.getByLabel('Choisir des photos ou des PDF').setInputFiles([
       { name: 'IMG_2041.jpg', mimeType: 'image/jpeg', buffer: ordo },
       { name: 'IMG_2042.jpg', mimeType: 'image/jpeg', buffer: analyses },
-      { name: 'IMG_2043.jpg', mimeType: 'image/jpeg', buffer: ordo },
+      { name: 'IMG_2043.jpg', mimeType: 'image/jpeg', buffer: ordo2 },
+      { name: 'IMG_2044.jpg', mimeType: 'image/jpeg', buffer: ordo },
       { name: 'IMG_2099.jpg', mimeType: 'image/jpeg', buffer: blank },
     ]);
     await page.getByRole('button', { name: /Valider et enregistrer 4 documents/ }).waitFor({ timeout: 180000 });
-    step(`4 photos analysées (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
+    step(`5 photos analysées (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
+
+    // Même fichier deux fois dans l'import : signalé, décoché ; une autre ordonnance du même médecin ne l'est pas.
+    assert.match(await card('IMG_2044').innerText(), /Doublon · non importé/);
+    assert.match(await card('IMG_2044').locator('.imp-dup').innerText(), /Ce fichier est en double dans cet import : «\sIMG_2041\.jpg\s», plus haut dans la liste\. Il ne sera pas importé/);
+    assert.equal(await card('IMG_2044').getByLabel('Importer').isChecked(), false);
+    assert.equal(await card('IMG_2043').locator('.imp-dup').count(), 0, 'autre ordonnance du même médecin : pas un doublon');
+    assert.equal(await card('IMG_2043').getByLabel('Importer').isChecked(), true);
+    await page.screenshot({ path: path.join(SHOTS, '55-doublon-import.png'), fullPage: true });
+    step('doublon dans l’import : signalé et décoché ; autre ordonnance du même médecin acceptée');
 
     // Photo sans texte : la raison est donnée, avec de quoi reprendre ; on peut la laisser de côté.
     const blankCard = card('IMG_2099');
@@ -144,7 +164,7 @@ async function shoot(browser, html, size, turn = 0) {
     step('lien de parenté demandé ; changement d’avis possible par la liste');
 
     await page.getByRole('button', { name: /Valider et enregistrer 3 documents/ }).click();
-    await page.getByText('3 documents enregistrés · 1 non importé.').waitFor({ timeout: 30000 });
+    await page.getByText('3 documents enregistrés · 2 non importés.').waitFor({ timeout: 30000 });
     await page.getByRole('heading', { name: 'Santé', exact: true }).waitFor({ timeout: 30000 });
     const santeText = await page.locator('.content').innerText();
     for (const t of ['Zizi Mohamed', 'Zizi Khadija', 'Ordonnance – Dr Claire Martin', 'Résultats d']) assert.ok(santeText.includes(t), `manque ${t}`);
@@ -179,9 +199,21 @@ async function shoot(browser, html, size, turn = 0) {
     await page.getByLabel('Choisir des photos ou des PDF').setInputFiles([{ name: 'IMG_2050.jpg', mimeType: 'image/jpeg', buffer: blank }]);
     await card('IMG_2050').locator('.imp-reason').waitFor({ timeout: 120000 });
     await card('IMG_2050').locator('[data-imp-replace]').setInputFiles({ name: 'IMG_2051.jpg', mimeType: 'image/jpeg', buffer: ordo });
-    await page.getByRole('button', { name: /Valider et enregistrer 1 document/ }).waitFor({ timeout: 120000 });
+    await page.getByLabel('Choisir des photos ou des PDF').setInputFiles([{ name: 'IMG_2052.jpg', mimeType: 'image/jpeg', buffer: ordoBis }]);
+    await page.getByRole('button', { name: 'Aucun document à enregistrer' }).waitFor({ timeout: 120000 });
+
+    // Déjà dans le coffre : même fichier, ou même papier repris en photo ; décochés, avec le document existant.
+    assert.match(await card('IMG_2051').locator('.imp-dup').innerText(), /Ce fichier est déjà dans le coffre : «\sOrdonnance – Dr Claire Martin\s» \(Zizi Mohamed, 14 mars 2025\)/);
+    assert.match(await card('IMG_2052').locator('.imp-dup').innerText(), /Ce document semble déjà dans le coffre \(même texte, même date\) : «\sOrdonnance – Dr Claire Martin\s»/);
+    assert.ok(await card('IMG_2052').getByRole('link', { name: 'Voir le document existant' }).isVisible());
+    await page.screenshot({ path: path.join(SHOTS, '56-doublon-coffre.png'), fullPage: true });
+    // Importer quand même : possible ; les champs réapparaissent, patient reconnu directement.
+    await card('IMG_2051').getByLabel('Importer').check();
+    assert.match(await card('IMG_2051').locator('.imp-dup').innerText(), /Vous avez choisi de l’importer quand même/);
     assert.equal(await card('IMG_2051').locator('[data-f="ownerId"] option:checked').innerText(), 'Zizi Mohamed (Père)');
+    await page.getByRole('button', { name: /Valider et enregistrer 1 document/ }).waitFor();
     step('fichier remplacé et réanalysé ; patient déjà dans le foyer reconnu automatiquement');
+    step('déjà dans le coffre : même fichier et même papier repris en photo repérés ; import forcé possible');
     await page.getByRole('button', { name: 'Annuler l’import' }).click();
     await page.getByText('Import annulé : rien n’a été enregistré.').waitFor();
     step('import annulé sans rien enregistrer');

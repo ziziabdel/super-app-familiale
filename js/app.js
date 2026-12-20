@@ -5,6 +5,7 @@ import { expiryStatus, describeExpiry, formatDateFR, todayISO } from './dates.js
 import { openScanner } from './scanner.js';
 import { analyzeTexts } from './recognize.js';
 import { readImages, ocrSupported } from './ocr.js';
+import { sha256, textSignature, findDuplicate } from './dupes.js';
 import { readPdf } from './pdfread.js';
 
 const app = document.getElementById('app');
@@ -91,7 +92,8 @@ async function encryptAndStore(prepared) {
   const fileId = uid();
   const { iv, ct } = await C.encryptBytes(state.dek, prepared.bytes);
   await S.putBlob({ id: fileId, iv, ct });
-  return { id: fileId, name: prepared.name, mime: prepared.mime, size: prepared.bytes.length };
+  // Empreinte du fichier d'origine : sert à repérer un doublon lors d'un import ultérieur.
+  return { id: fileId, name: prepared.name, mime: prepared.mime, size: prepared.bytes.length, ...(prepared.sha && { sha256: prepared.sha }) };
 }
 
 function setBusy(button, busy, label) {
@@ -971,7 +973,7 @@ function viewDocForm(id, params) {
       const kept = (doc.files ?? []).filter((x) => !removeIds.has(x.id));
       for (const fid of removeIds) await S.deleteBlob(fid);
       const toStore = [];
-      for (const s of scans) toStore.push({ bytes: new Uint8Array(await s.file.arrayBuffer()), mime: s.file.type, name: s.file.name });
+      for (const s of scans) toStore.push({ bytes: new Uint8Array(await s.file.arrayBuffer()), mime: s.file.type, name: s.file.name, sha: await sha256(s.file).catch(() => '') });
       for (const file of newFiles) toStore.push(await prepareFile(file));
       for (const prepared of toStore) kept.push(await encryptAndStore(prepared));
       const ownerId = newPerson ? await ensureMember(String(f.get('newName')), f.get('newRelation')) : f.get('ownerId');
@@ -1002,6 +1004,11 @@ function viewDocForm(id, params) {
 }
 
 async function prepareFile(file) {
+  const sha = await sha256(file).catch(() => '');
+  return { ...(await prepareBytes(file)), sha };
+}
+
+async function prepareBytes(file) {
   if (file.type.startsWith('image/') && file.type !== 'image/gif' && typeof createImageBitmap === 'function') {
     try {
       const bmp = await createImageBitmap(file);
@@ -1282,7 +1289,9 @@ function importDefaults(item) {
   // proposition « Ajouter au foyer » / « Ne pas en tenir compte ».
   const unknown = !r?.ownerId && r?.holderName;
   item.fields = {
-    include: item.fields?.include ?? true,
+    // Doublon : décoché par défaut (on peut l'importer quand même).
+    include: item.fields?.include ?? !item.dup,
+    keepTouched: item.fields?.keepTouched ?? false,
     type: r?.type ?? 'autre',
     specialty: r?.specialty ?? '',
     ownerId: r?.ownerId ?? admin?.id,
@@ -1321,10 +1330,49 @@ function importStatus(item) {
   if (item.status === 'wait') return '<span class="badge muted">En attente</span>';
   if (item.status === 'busy') return '<span class="badge muted"><span class="spinner tiny" aria-hidden="true"></span> Analyse…</span>';
   if (item.status === 'error') return `<span class="badge bad">${esc(item.error)}</span>`;
+  if (item.dup && !item.fields.include) return '<span class="badge warn">Doublon · non importé</span>';
   if (!item.fields.include) return '<span class="badge muted">Ne sera pas importé</span>';
   if (item.diag?.error) return '<span class="badge bad">Lecture échouée</span>';
   if (!item.result) return item.kind === 'other' ? '<span class="badge muted">À compléter</span>' : '<span class="badge bad">Non reconnu</span>';
   return item.result.confidence === 'sure' ? '<span class="badge good">Lecture sûre</span>' : '<span class="badge warn">À vérifier</span>';
+}
+
+// Document déjà présent (dans le coffre ou plus haut dans la liste) : on le dit, avec le document en question.
+function duplicateNotice(item) {
+  const { match, reason } = item.dup;
+  const keep = item.fields?.include;
+  const what = match.doc
+    ? `« ${esc(docTitle(match.doc))} » (${[memberName(match.doc.ownerId), formatDateFR(match.doc.issueDate) || formatDateFR(match.doc.createdAt?.slice(0, 10))].filter(Boolean).map(esc).join(', ')})`
+    : `« ${esc(match.label)} », plus haut dans la liste`;
+  const where = match.doc ? 'déjà dans le coffre' : 'en double dans cet import';
+  const why = {
+    file: `Ce fichier est ${where} : ${what}.`,
+    number: `Cette pièce est ${where} (même numéro) : ${what}.`,
+    text: `Ce document semble ${where} (même texte, même date) : ${what}.`,
+    meta: `Un document semblable est ${where} (même type, même date, même médecin) : ${what}.`,
+  }[reason];
+  const then = keep ? ' Vous avez choisi de l’importer quand même.' : ' Il ne sera pas importé, sauf si vous cochez « Importer ».';
+  const view = match.doc ? `<div class="imp-reason-actions"><a class="btn small" href="#/doc/${esc(match.doc.id)}">${ICON.file}<span>Voir le document existant</span></a></div>` : '';
+  return `<div class="imp-reason ${keep ? 'info' : 'warn'} imp-dup"><p>${ICON.alert}<span>${why}${then}</span></p>${view}</div>`;
+}
+
+// Doublon : même fichier, même pièce (numéro), même texte, ou même document de santé.
+function detectDuplicate(item) {
+  const f = item.fields ?? {};
+  const r = item.result ?? {};
+  const candidate = { sha: item.sha, sig: item.sig, type: f.type ?? r.type, number: f.number ?? r.number, issueDate: f.issueDate ?? r.issueDate, issuer: f.issuer ?? r.issuer };
+  const vault = [...state.docs.values()].map((doc) => ({
+    doc,
+    shas: (doc.files ?? []).map((x) => x.sha256).filter(Boolean),
+    sig: doc.sig,
+    type: doc.type,
+    number: doc.number,
+    issueDate: doc.issueDate,
+    issuer: doc.issuer,
+  }));
+  const before = importer.items.slice(0, importer.items.indexOf(item)).filter((x) => x.status === 'done');
+  const batch = before.map((x) => ({ label: x.file.name, sha: x.sha, sig: x.sig, type: x.fields?.type, number: x.fields?.number, issueDate: x.fields?.issueDate, issuer: x.fields?.issuer }));
+  return findDuplicate(candidate, [...vault, ...batch]);
 }
 
 // Ce qui n'a pas pu être lu, pourquoi, et comment y remédier.
@@ -1367,6 +1415,7 @@ function importCard(item, i) {
       ${ready ? `<label class="imp-keep"><input type="checkbox" data-imp-keep ${f.include ? 'checked' : ''}><span>Importer</span></label>` : ''}
       <button type="button" class="icon-btn" data-imp-remove="${item.id}" aria-label="Retirer ${esc(item.file.name)}">×</button>
     </div>
+    ${item.dup && ready ? duplicateNotice(item) : ''}
     ${skipped ? '' : importReason(item)}
     ${
       ready && !skipped
@@ -1457,6 +1506,7 @@ function viewImport(params) {
         item.status = 'busy';
         updateCard(item);
         item.diag = { auto: autoOn, ocr: ocrSupported(), textChars: 0, error: '' };
+        item.sha ??= await sha256(item.file).catch(() => '');
         try {
           let texts = [];
           if (item.kind === 'pdf') {
@@ -1470,11 +1520,13 @@ function viewImport(params) {
           }
           item.diag.textChars = texts.join('').replace(/\s/g, '').length;
           item.result = texts.length ? analyzeTexts(texts, members()) : null;
+          item.sig = item.diag.textChars >= 25 ? textSignature(texts) : null;
         } catch (err) {
           console.warn('Analyse', err);
           item.result = null;
           item.diag.error = /password|mot de passe/i.test(String(err?.message)) ? 'PDF protégé par un mot de passe' : 'fichier illisible ou abîmé';
         }
+        item.dup = detectDuplicate(item);
         importDefaults(item);
         item.status = 'done';
         if (!importer.items.includes(item)) continue;
@@ -1490,8 +1542,9 @@ function viewImport(params) {
   const setupItem = (item, file, extra = {}) => {
     if (item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
     const kind = file.type === 'application/pdf' || /\.pdf$/i.test(file.name) ? 'pdf' : file.type.startsWith('image/') ? 'image' : 'other';
-    Object.assign(item, { file, kind, pages: extra.pages ?? 1, images: extra.images, fromScan: !!extra.fromScan, status: 'wait', result: null, diag: null, error: '', thumbUrl: '' });
-    if (item.fields) item.fields = { include: item.fields.include };
+    Object.assign(item, { file, kind, pages: extra.pages ?? 1, images: extra.images, fromScan: !!extra.fromScan, status: 'wait', result: null, diag: null, error: '', thumbUrl: '', sha: undefined, sig: null, dup: null });
+    // Nouveau fichier : la case « Importer » n'est conservée que si vous l'aviez changée vous-même.
+    item.fields = item.fields?.keepTouched ? { include: item.fields.include, keepTouched: true } : null;
     if (kind === 'image') item.thumbUrl = URL.createObjectURL(file);
     else if (extra.images?.[0]) item.thumbUrl = URL.createObjectURL(extra.images[0]);
     if (file.size > MAX_FILE_BYTES) {
@@ -1502,9 +1555,8 @@ function viewImport(params) {
       // Word, Excel… : pas d'analyse. Scan multipage : on analyse ses images.
       if (kind === 'pdf') item.kind = 'image';
       else {
-        item.status = 'done';
-        item.diag = { auto: autoOn, ocr: true, textChars: 0, error: '' };
-        importDefaults(item);
+        // Word, Excel… : pas de lecture, mais le même fichier est quand même repéré.
+        item.kind = 'other';
       }
     }
     return item;
@@ -1586,6 +1638,7 @@ function viewImport(params) {
     if (e.target.matches('[data-imp-replace]')) return replaceFile(item, e.target.files?.[0]);
     if (e.target.matches('[data-imp-keep]')) {
       item.fields.include = e.target.checked;
+      item.fields.keepTouched = true;
       return updateCard(item);
     }
     const field = e.target.dataset.f;
@@ -1620,8 +1673,8 @@ function viewImport(params) {
     try {
       for (const item of ready) {
         const prepared = item.fromScan
-          ? { bytes: new Uint8Array(await item.file.arrayBuffer()), mime: item.file.type, name: item.file.name }
-          : await prepareFile(item.file);
+          ? { bytes: new Uint8Array(await item.file.arrayBuffer()), mime: item.file.type, name: item.file.name, sha: item.sha }
+          : { ...(await prepareBytes(item.file)), sha: item.sha };
         const meta = await encryptAndStore(prepared);
         const f = item.fields;
         const ownerId = f.ownerId === NEW_PERSON ? await ensureMember(f.newName, f.newRelation) : f.ownerId;
@@ -1643,6 +1696,7 @@ function viewImport(params) {
           visibility: importer.visibility,
           notes: '',
           files: [meta],
+          ...(item.sig && { sig: item.sig }),
         });
         importer.items = importer.items.filter((x) => x !== item);
       }

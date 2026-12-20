@@ -29,16 +29,17 @@ export function checkDigit(field) {
 }
 
 // Confusions fréquentes de l'OCR entre lettres et chiffres.
-const TO_DIGIT = { O: '0', Q: '0', D: '0', U: '0', I: '1', L: '1', T: '1', Z: '2', S: '5', B: '8', G: '6', '<': '0' };
-const TO_ALPHA = { 0: 'O', 1: 'I', 2: 'Z', 5: 'S', 8: 'B', 6: 'G' };
+const TO_DIGIT = { O: '0', Q: '0', D: '0', U: '0', I: '1', L: '1', T: '1', Z: '2', S: '5', B: '8', G: '6', A: '4', '<': '0' };
+const TO_ALPHA = { 0: 'O', 1: 'I', 2: 'Z', 5: 'S', 8: 'B', 6: 'G', 4: 'A' };
 const digits = (s) => [...s].map((c) => TO_DIGIT[c] ?? c).join('');
 const alphas = (s) => [...s].map((c) => TO_ALPHA[c] ?? c).join('');
 
 // Numéro de document alphanumérique : si le contrôle échoue, on essaie de corriger
 // une ou deux confusions lettre/chiffre jusqu'à retrouver le bon chiffre de contrôle.
-function fixAlnum(field, cd) {
+function fixAlnum(field, cd, maxSwaps = 2) {
   const want = digits(cd);
   if (checkDigit(field) === want) return { value: field, ok: true };
+  if (!maxSwaps) return { value: field, ok: false };
   const swap = { ...TO_DIGIT, ...TO_ALPHA };
   delete swap['<'];
   const spots = [...field].map((c, i) => (swap[c] ? i : -1)).filter((i) => i >= 0);
@@ -46,7 +47,7 @@ function fixAlnum(field, cd) {
     const v = field.slice(0, i) + swap[field[i]] + field.slice(i + 1);
     if (checkDigit(v) === want) return { value: v, ok: true };
   }
-  for (let a = 0; a < spots.length; a++) {
+  for (let a = 0; a < spots.length && maxSwaps > 1; a++) {
     for (let b = a + 1; b < spots.length; b++) {
       const arr = [...field];
       arr[spots[a]] = swap[arr[spots[a]]];
@@ -54,6 +55,31 @@ function fixAlnum(field, cd) {
       const v = arr.join('');
       if (checkDigit(v) === want) return { value: v, ok: true };
     }
+  }
+  return { value: field, ok: false };
+}
+
+// Numéro dans une ligne MRZ : si l'OCR a ajouté un caractère parasite (X4ARTBPFW au lieu
+// de X4RTBPFW), on essaie de le retirer pour retrouver le bon chiffre de contrôle.
+// On essaie d'abord les corrections les plus simples : un chiffre de contrôle qui tombe
+// juste par hasard après deux substitutions est moins probable qu'un caractère en trop.
+function fixNumber(line, start, len) {
+  const field = line.slice(start, start + len);
+  const wide = line.slice(start, start + len + 1);
+  const dropped = (swaps) => {
+    // Seulement si un vrai chiffre suit : c'est alors le chiffre de contrôle, décalé d'un cran.
+    if (!/\d/.test(line[start + len + 1] ?? '')) return null;
+    for (let k = 0; k <= len; k++) {
+      const v = fixAlnum(wide.slice(0, k) + wide.slice(k + 1), line[start + len + 1] ?? '', swaps);
+      if (v.ok && /\d/.test(v.value)) return v;
+    }
+    return null;
+  };
+  for (const swaps of [0, 1, 2]) {
+    const direct = fixAlnum(field, line[start + len], swaps);
+    if (direct.ok) return direct;
+    const v = swaps < 2 && dropped(swaps);
+    if (v) return v;
   }
   return { value: field, ok: false };
 }
@@ -77,7 +103,8 @@ const title = (s) =>
     .join('');
 
 function names(field) {
-  const [sur, given = ''] = field.replace(/<+$/, '').split('<<');
+  // Nom et prénoms séparés par « << » ; au-delà, que du remplissage (et parfois du bruit d'OCR).
+  const [sur, given = ''] = field.replace(/<+$/, '').split(/<<+/);
   const clean = (s) => title(alphas(s).replace(/</g, ' ').replace(/\s+/g, ' ').trim());
   return { surname: clean(sur), givenNames: clean(given) };
 }
@@ -108,7 +135,7 @@ function parseTD3(l1, l2) {
   // Passeport : 2 lignes de 44 caractères.
   l1 = fit(l1, 44);
   l2 = fit(l2, 44);
-  const num = fixAlnum(l2.slice(0, 9), l2[9]);
+  const num = fixNumber(l2, 0, 9);
   const birth = digits(l2.slice(13, 19));
   const expiry = digits(l2.slice(21, 27));
   const checks = [num.ok, checkDigit(birth) === digits(l2[19]), checkDigit(expiry) === digits(l2[27])];
@@ -132,7 +159,7 @@ function parseTD1(l1, l2, l3) {
   l3 = fit(l3, 30);
   const code = alphas(l1.slice(0, 2)).replace(/<$/, '');
   const state = alphas(l1.slice(2, 5));
-  const num = fixAlnum(l1.slice(5, 14), l1[14]);
+  const num = fixNumber(l1, 5, 9);
   const birth = digits(l2.slice(0, 6));
   const expiry = digits(l2.slice(8, 14));
   const checks = [num.ok, checkDigit(birth) === digits(l2[6]), checkDigit(expiry) === digits(l2[14])];
@@ -157,8 +184,17 @@ function parseFrenchOldId(l1, l2) {
   const num = digits(l2.slice(0, 12));
   const birth = digits(l2.slice(27, 33));
   const checks = [checkDigit(num) === digits(l2[12]), checkDigit(birth) === digits(l2[33])];
-  const surname = title(alphas(l1.slice(5, 30)).replace(/<+/g, ' ').trim());
-  const givenNames = title(alphas(l2.slice(13, 27)).replace(/<+/g, ' ').trim());
+  // Au-delà de « << », seulement du remplissage : un caractère isolé y est du bruit d'OCR.
+  const part = (s) => title(alphas(s.split(/<<+/)[0]).replace(/<+/g, ' ').trim());
+  const surname = part(l1.slice(5, 30));
+  // Ancien format : prénoms séparés par « << » (JEAN<<PIERRE) ; on écarte les caractères isolés.
+  const givenNames = title(
+    alphas(l2.slice(13, 27))
+      .split(/<<+/)
+      .map((p) => p.replace(/<+/g, ' ').trim())
+      .filter((p) => p.length >= 2)
+      .join(' '),
+  );
   return { format: 'TD2-FR', type: 'cni', state: 'FRA', surname, givenNames, number: num, nationality: 'FRA', birthDate: mrzDate(birth, 'birth'), expiryDate: '', checks };
 }
 
@@ -167,7 +203,7 @@ function parseTD2(l1, l2) {
   l2 = fit(l2, 36);
   const code = alphas(l1.slice(0, 2)).replace(/<$/, '');
   const state = alphas(l1.slice(2, 5));
-  const num = fixAlnum(l2.slice(0, 9), l2[9]);
+  const num = fixNumber(l2, 0, 9);
   const birth = digits(l2.slice(13, 19));
   const expiry = digits(l2.slice(21, 27));
   const checks = [num.ok, checkDigit(birth) === digits(l2[19]), checkDigit(expiry) === digits(l2[27])];
@@ -325,7 +361,10 @@ export function hasPhrase(idx, phrase) {
       let cand = words[i];
       for (let k = 1; k < n; k++) cand += words[i + k];
       if (Math.abs(cand.length - target.length) > max) continue;
-      if (editDistance(cand, target, max) <= max) return true;
+      // Une seule faute : acceptée partout. Deux ou plus : la première lettre doit être juste,
+      // sinon CARDIOLOGIE passerait pour RADIOLOGIE, EJECTION pour INJECTION.
+      const d = editDistance(cand, target, max);
+      if (d <= 1 || (d <= max && cand[0] === target[0])) return true;
     }
   }
   return false;
@@ -335,7 +374,7 @@ export function hasPhrase(idx, phrase) {
 
 // [type, mots forts (3 points), mots d'appoint (1 point)]
 const HEALTH_RULES = [
-  ['ordonnance', ['ORDONNANCE', 'ORDONNANCE BIZONE', 'PRESCRIPTION MEDICALE'], ['QSP', 'POSOLOGIE', 'COMPRIME', 'COMPRIMES', 'GELULE', 'GELULES', 'PAR JOUR', 'MATIN MIDI SOIR', 'RENOUVELABLE', 'SACHET', 'AMPOULE', 'PHARMACIEN']],
+  ['ordonnance', ['ORDONNANCE', 'ORDONNANCE BIZONE', 'PRESCRIPTION MEDICALE', 'FAIRE PRATIQUER', 'FAIRE REALISER'], ['SEANCES', 'REEDUCATION', 'KINESITHERAPEUTE', 'INFIRMIER', 'INFIRMIERE', 'A DOMICILE', 'QSP', 'POSOLOGIE', 'COMPRIME', 'COMPRIMES', 'GELULE', 'GELULES', 'PAR JOUR', 'MATIN MIDI SOIR', 'RENOUVELABLE', 'SACHET', 'AMPOULE', 'PHARMACIEN']],
   ['analyses', ['LABORATOIRE D ANALYSES', 'BIOLOGIE MEDICALE', 'COMPTE RENDU D ANALYSES', 'RESULTATS D ANALYSES', 'HEMOGRAMME', 'NUMERATION FORMULE SANGUINE', 'BIOCHIMIE'], ['GLYCEMIE', 'CHOLESTEROL', 'CREATININE', 'HEMOGLOBINE', 'LEUCOCYTES', 'PLAQUETTES', 'TRIGLYCERIDES', 'VALEURS DE REFERENCE', 'ANTERIORITES', 'PRELEVEMENT', 'HBA1C', 'TSH', 'FERRITINE', 'CRP', 'BIOLOGISTE', 'HEMATIES']],
   ['imagerie', ['RADIOLOGIE', 'IMAGERIE MEDICALE', 'ECHOGRAPHIE', 'RADIOGRAPHIE', 'IRM', 'TOMODENSITOMETRIE', 'MAMMOGRAPHIE', 'SCINTIGRAPHIE', 'DOPPLER', 'RADIOLOGUE', 'SCANNER THORACIQUE', 'SCANNER ABDOMINAL'], ['INCIDENCE', 'CLICHE', 'CLICHES', 'COUPES', 'INJECTION', 'PRODUIT DE CONTRASTE', 'SCANNER']],
   ['hospitalisation', ['COMPTE RENDU D HOSPITALISATION', 'LETTRE DE SORTIE', 'COMPTE RENDU DE SORTIE', 'BULLETIN DE SITUATION', 'BULLETIN D HOSPITALISATION'], ['HOSPITALISE', 'HOSPITALISEE', 'HOSPITALISATION', 'MOTIF D HOSPITALISATION', 'DATE D ENTREE', 'DATE DE SORTIE', 'TRAITEMENT DE SORTIE', 'HISTOIRE DE LA MALADIE', 'SERVICE DE']],
@@ -410,9 +449,19 @@ const SPECIALTY_RULES = [
 ];
 
 export function specialtyFromText(T, type) {
+  // 1. La spécialité écrite avec le nom du médecin (« Docteur X / Chirurgien orthopédiste »).
+  const lines = T.split('\n').filter((l) => l.trim());
+  for (let i = 0; i < lines.length; i++) {
+    if (!/\b(?:DR|DOCTEUR|PR|PROFESSEUR)\b/.test(lines[i])) continue;
+    const near = `${lines[i]}\n${lines[i + 1] ?? ''}`;
+    const hit = SPECIALTY_RULES.find(([, re]) => new RegExp(re.source).test(near));
+    if (hit) return hit[0];
+  }
+  // 2. Sinon, les mots du texte ; l'en-tête (spécialité du médecin ou du service) compte plus que le corps du texte.
+  const head = T.split('\n').filter((l) => l.trim()).slice(0, 6).join('\n');
   let best = null;
   for (const [id, re] of SPECIALTY_RULES) {
-    const n = (T.match(re) ?? []).length;
+    const n = (T.match(re) ?? []).length + 2 * (head.match(re) ?? []).length;
     if (n && (!best || n > best.n)) best = { id, n };
   }
   if (best) return best.id;
@@ -456,9 +505,11 @@ const CIVILITY = '(?:MONSIEUR|MADAME|MADEMOISELLE|MLLE|MME|MR|M)\\.?';
 
 // Caractères que l'OCR confond avec des lettres à l'intérieur des mots : ZIZ| → ZIZI, C0LIN → COLIN.
 export function fixLetters(T) {
-  return T.replace(/([A-Z])[|!](?=[A-Z\s'-]|$)/gm, '$1I')
-    .replace(/([A-Z]{2})1(?=[\s'-]|$)/gm, '$1I')
+  // Milieu de mot d'abord (Z1Z1 → ZIZ1), puis fin de mot (ZIZ1 → ZIZI).
+  return T.replace(/([A-Z])[|!1]([A-Z])/g, '$1I$2')
     .replace(/([A-Z])[|!1]([A-Z])/g, '$1I$2')
+    .replace(/([A-Z])[|!](?=[A-Z\s'-]|$)/gm, '$1I')
+    .replace(/([A-Z]{2})1(?=[\s'-]|$)/gm, '$1I')
     .replace(/([A-Z])0([A-Z])/g, '$1O$2');
 }
 
@@ -476,7 +527,7 @@ export function personFromText(T) {
     return '';
   };
   // 1. « Patient : Mme DUPONT Marie »
-  let name = tryRe(new RegExp(`\\bPATIENT(?:E)?\\s*(?:NOM)?\\s*(?:[:\\-]\\s*(?:${CIVILITY}\\s+)?|${CIVILITY}\\s+)(${NAME_CHARS})`));
+  let name = tryRe(new RegExp(`\\b(?:PATIENT(?:E)?|ENFANT|BENEFICIAIRE)\\s*(?:NOM)?\\s*(?:[:\\-]\\s*(?:${CIVILITY}\\s+)?|${CIVILITY}\\s+)(${NAME_CHARS})`));
   // 2. « Nom : DUPONT » + « Prénom : Marie »
   if (!name) {
     const nom = tryRe(new RegExp(`\\bNOM(?:\\s+(?:DE NAISSANCE|D.?USAGE|DE FAMILLE|PATIENT))?\\s*(?:\\/\\s*SURNAME)?\\s*[:\\-]\\s*(${NAME_CHARS})`));
@@ -500,6 +551,15 @@ export function personFromText(T) {
   return name ? titleCase(name) : '';
 }
 
+// Permis de conduire : rubriques numérotées « 1. NOM » et « 2. PRÉNOMS ».
+export function permisHolder(T) {
+  const F = fixLetters(T);
+  const field = (n) => cleanName(new RegExp(`^[ \\t]*${n}[ \\t]*[.,][ \\t]*([A-Z][A-Z' \\-]{1,40})$`, 'm').exec(F)?.[1] ?? '');
+  const nom = field(1);
+  const prenoms = field(2);
+  return nom && prenoms ? titleCase(`${nom} ${prenoms}`) : '';
+}
+
 // Redonne aux mots d'un nom leurs accents, tels qu'ils figurent dans le texte d'origine.
 export function withAccents(name, original) {
   if (!name) return '';
@@ -514,12 +574,43 @@ export function withAccents(name, original) {
     .join(' ');
 }
 
+const DOCTOR_RE = /\b(DR|DOCTEUR|PR|PROFESSEUR)[ .]*[ ]([A-Z][A-Z'\-]*\.?(?:[ ]+[A-Z][A-Z'\-]+){0,2})/g;
+const ROLE_RE = /\b(?:MEDECIN|CHIRURGIEN|PEDIATRE|PSYCHIATRE|[A-Z]+LOGUE|[A-Z]+ISTE|KINESITHERAPEUTE)\b/;
+
+// Médecin auteur du document. Plusieurs noms peuvent figurer (chef de service, biologiste,
+// confrère destinataire) : on préfère celui qui revient le plus (en-tête et signature),
+// suivi de sa spécialité, plutôt qu'un « Pr X, chef de service ».
 export function doctorFromText(T) {
-  T = fixLetters(T);
-  const m = /\b(?:DR|DOCTEUR|PR|PROFESSEUR)[ .]*[ ]([A-Z][A-Z'\-]*\.?(?:[ ]+[A-Z][A-Z'\-]+){0,2})/.exec(T);
-  if (!m) return '';
-  const n = cleanName(m[1]);
-  return n ? `Dr ${titleCase(n)}` : '';
+  const lines = fixLetters(T).split('\n');
+  const found = [];
+  lines.forEach((line, i) => {
+    for (const m of line.matchAll(DOCTOR_RE)) {
+      const n = cleanName(m[2]);
+      if (!n) continue;
+      const toks = n.split(' ').filter((t) => t.length >= 3);
+      let score = 1;
+      if (m[1][0] === 'P') score -= 0.5;
+      if (/CHEF DE (?:SERVICE|POLE|CLINIQUE)/.test(line)) score -= 1;
+      if (ROLE_RE.test(line.slice(m.index + m[0].length)) || ROLE_RE.test(lines[i + 1] ?? '')) score += 1;
+      // Nom « propre » : en fin de ligne (pas suivi d'une autre colonne, comme « Lyon, le … »).
+      const clean = /^\s*$/.test(line.slice(m.index + m[0].length));
+      // Même médecin vu plusieurs fois (en-tête, signature) : au moins un mot du nom en commun.
+      const prev = found.find((f) => f.toks.some((t) => toks.includes(t)));
+      const letters = (x) => x.replace(/[^A-Z]/g, '').length;
+      const better = !prev || (clean && !prev.clean) || (clean === prev.clean && letters(n) > letters(prev.name));
+      const entry = {
+        name: better ? n : prev.name,
+        clean: better ? clean : prev.clean,
+        score: (prev?.score ?? 0) + score,
+        first: prev?.first ?? i,
+        toks: [...new Set([...(prev?.toks ?? []), ...toks])],
+      };
+      if (prev) Object.assign(prev, entry);
+      else found.push(entry);
+    }
+  });
+  const best = found.sort((a, b) => b.score - a.score || a.first - b.first)[0];
+  return best ? `Dr ${titleCase(best.name)}` : '';
 }
 
 export function facilityFromText(T) {
@@ -549,7 +640,7 @@ function allDates(T) {
 }
 
 function birthDateFromText(T) {
-  const re = new RegExp(`(?:NE\\(?E?\\)?|NEE)\\s+LE|DATE DE NAISSANCE|D\\.?\\s?N\\.?\\s*:`);
+  const re = /\bNEE?(?:[ \t]?\(E\))?[ \t]+LE\b|\bDATE DE NAISSANCE\b|\bD\.?[ \t]?N\.?[ \t]*:/;
   const m = re.exec(T);
   if (!m) return '';
   return allDates(T.slice(m.index, m.index + 60))[0]?.iso ?? '';
@@ -588,7 +679,18 @@ export function matchMember(members, { givenNames = '', surname = '', text = '' 
       return { m, full: hits.length === toks.length, hits: hits.length, distinctive: hits.some((t) => count.get(t) === 1) };
     })
     .filter((x) => x.hits);
-  const full = scored.filter((x) => x.full && (x.distinctive || wanted.size));
+  if (wanted.size) {
+    // Nom lu sur le document : il doit vraiment correspondre (deux mots communs, ou l'un des
+    // deux noms contenu dans l'autre). « Zizi Mohamed » ne désigne pas « Karim Zizi ».
+    const ok = scored
+      .map((x) => ({ ...x, toks: info.find((i) => i.m === x.m).toks }))
+      .filter((x) => x.hits >= 2 || x.full || [...wanted].every((t) => x.toks.includes(t)));
+    if (!ok.length) return null;
+    const top = Math.max(...ok.map((x) => x.hits));
+    const best = ok.filter((x) => x.hits === top);
+    return best.length === 1 ? best[0].m.id : null;
+  }
+  const full = scored.filter((x) => x.full && x.distinctive);
   if (full.length === 1) return full[0].m.id;
   if (full.length > 1) {
     const top = Math.max(...full.map((x) => x.hits));
@@ -633,8 +735,9 @@ export function analyzeTexts(texts, members = []) {
   const idx = wordIndex(T);
   const health = healthType(idx);
   const kwFuzzy = kw ?? TYPE_PHRASES.find(([, list]) => list.some((p) => hasPhrase(idx, p)))?.[0] ?? null;
-  const holder = withAccents(personFromText(T), all);
-  const owner = () => (holder ? matchMember(members, { givenNames: holder }) : null) ?? matchMember(members, { text: all });
+  const holder = withAccents((kwFuzzy === 'permis' && permisHolder(T)) || personFromText(T), all);
+  // Nom lu : il décide seul. Sinon, on cherche un membre cité dans le texte.
+  const owner = () => (holder ? matchMember(members, { givenNames: holder }) : matchMember(members, { text: all }));
 
   // Un document clairement médical l'emporte sur une simple mention (« carte Vitale »…).
   if (health && (!kwFuzzy || (health.score >= 3 && health.context >= 2))) {
@@ -643,7 +746,7 @@ export function analyzeTexts(texts, members = []) {
     const facility = facilityFromText(T);
     let label = HEALTH_LABELS[health.type];
     if (health.type === 'imagerie') label = IMAGING_NAMES.find(([w]) => hasPhrase(idx, w))?.[1] ?? label;
-    const who = doctor || facility;
+    const who = health.type === 'analyses' ? withAccents(facility, all) || doctor : doctor || withAccents(facility, all);
     return {
       type: health.type,
       module: 'sante',

@@ -208,3 +208,63 @@ test('santé : spécialité lue dans le texte, ou déduite du type', () => {
   const labo = analyzeTexts(['LABORATOIRE DE BIOLOGIE MEDICALE\nHEMOGRAMME\nPlaquettes 250'], family);
   assert.equal(labo.specialty, 'biologie');
 });
+
+// ---------- Cas relevés sur des photos de téléphone réalistes ----------
+
+test('« Hémoglobine / Leucocytes » n’est pas une date de naissance (NE … LE)', () => {
+  const r = analyzeTexts(['LABORATOIRE DE BIOLOGIE MÉDICALE\nHÉMOGLOBINE\nLEUCOCYTES\nMadame ZIZI Khadija\nNée le 02/05/1958\nPrélevé le 12/09/2025 à 08h15\nHÉMOGRAMME']);
+  assert.equal(r.birthDate, '1958-05-02');
+  assert.equal(r.issueDate, '2025-09-12');
+});
+
+test('« Dr Anne LEROY » : prénom suivi d’une autre colonne (« Pierre-Bénite, le »)', () => {
+  const r = analyzeTexts(['Dr Anne LEROY Pierre-Bénite, le 12/09/2025\nCardiologue\nCOMPTE RENDU DE CONSULTATION\nPatient : M. ZIZI Mohamed, né le 03/04/1950\nCher confrère,\nBien confraternellement,\nDr Anne LEROY']);
+  assert.equal(r.issuer, 'Dr Anne Leroy');
+  assert.equal(r.issueDate, '2025-09-12');
+});
+
+test('médecin auteur plutôt que le chef de service ; CARDIOLOGIE ne passe pas pour RADIOLOGIE', () => {
+  const r = analyzeTexts(['CENTRE HOSPITALIER LYON SUD\nService de Cardiologie — Pr J. MARTIN, chef de service\nDr Anne LEROY\nCardiologue\nCOMPTE RENDU DE CONSULTATION\nPatient : M. ZIZI Mohamed\nL’échographie cardiaque retrouve une fraction d’éjection conservée.\nDr Anne LEROY']);
+  assert.equal(r.type, 'consultation');
+  assert.equal(r.issuer, 'Dr Anne Leroy');
+  assert.equal(r.specialty, 'cardiologie');
+});
+
+test('ordonnance de kiné sans le mot « ordonnance » ; spécialité du prescripteur', () => {
+  const r = analyzeTexts(['Docteur Sophie BLANC\nChirurgien orthopédiste\nClinique du Parc\nM. ZIZ1 Karim\nFaire pratiquer par un masseur-kinésithérapeute :\n15 séances de rééducation du genou droit\nLe 03/11/2025'], members);
+  assert.equal(r.type, 'ordonnance');
+  assert.equal(r.specialty, 'orthopedie');
+  assert.equal(r.holderName, 'Zizi Karim');
+});
+
+test('« Enfant : » désigne le patient ; Z1Z1 corrigé en ZIZI', () => {
+  assert.equal(analyzeTexts(['Dr Nadia HAMIDI\nPédiatre\nORDONNANCE\nEnfant : Yanis Z1Z1 – 6 ans\nAMOXICILLINE 3 fois par jour']).holderName, 'Yanis Zizi');
+});
+
+test('nom lu différent : un nom de famille commun ne suffit pas à attribuer le document', () => {
+  const r = analyzeTexts(['ORDONNANCE\nDocteur Claire MARTIN\nMonsieur ZIZI Mohamed\n1 comprimé par jour'], [{ id: 'k', name: 'Karim Zizi' }]);
+  assert.equal(r.ownerId, null);
+});
+
+test('permis : rubriques 1 (nom) et 2 (prénoms)', () => {
+  const r = analyzeTexts(['PERMIS DE CONDUIRE\n1.ZIZ1\n2. KARIM\n3. 14.06.1985 PARIS\n4a. 03.05.2016\n4b. 03.05.2031\n5. 16AB12345'], [{ id: 'k', name: 'Karim Zizi' }]);
+  assert.equal(r.holderName, 'Zizi Karim');
+  assert.equal(r.ownerId, 'k');
+  assert.equal(r.number, '16AB12345');
+});
+
+test('bande MRZ : 4 lu A, ou caractère parasite inséré, corrigés par le chiffre de contrôle', () => {
+  const [l1, l2, l3] = frenchTD1('ID', 'X4RTBPFW4', '850614', '310211', 'ZIZI<<KARIM');
+  assert.equal(parseMRZ(`${l1.replace('X4RT', 'XART')}\n${l2}\n${l3}`).number, 'X4RTBPFW4');
+  assert.equal(parseMRZ(`${l1.replace('X4RT', 'X4ART').slice(0, 30)}\n${l2}\n${l3}`).number, 'X4RTBPFW4');
+});
+
+test('ancienne carte : un caractère isolé dans le remplissage n’entre pas dans le nom', () => {
+  const l1 = 'IDFRAZIZI<<<<<<<<<A<<<<<<<<<<<693013';
+  const num = '880692310285';
+  let l2 = `${num}${checkDigit(num)}KARIM<<<<<<<<<850614${checkDigit('850614')}M`;
+  l2 += checkDigit(l1 + l2);
+  const r = parseMRZ(`${l1}\n${l2}`);
+  assert.equal(r.surname, 'Zizi');
+  assert.equal(r.givenNames, 'Karim');
+});

@@ -5,7 +5,9 @@
 import { detectCorners, warpPerspective, enhance, outputSize } from './scan.js';
 
 const BASE = new URL('../vendor/tesseract/', import.meta.url).href;
-const OCR_MAX_SIDE = 2000;
+// Une photo de téléphone réduite à 2000 px perdait des mots en petits caractères ;
+// à 2600 px, une page A4 garde environ 220 dpi, pour un temps de lecture à peine plus long.
+const OCR_MAX_SIDE = 2600;
 const MRZ_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<';
 
 let workerPromise = null;
@@ -32,9 +34,9 @@ function getWorker() {
 }
 
 // Réduit l'image pour une lecture rapide sur téléphone.
-async function toCanvas(blob) {
+async function toCanvas(blob, maxSide = OCR_MAX_SIDE) {
   const bmp = await createImageBitmap(blob);
-  const s = Math.min(1, OCR_MAX_SIDE / Math.max(bmp.width, bmp.height));
+  const s = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
   const c = document.createElement('canvas');
   c.width = Math.round(bmp.width * s);
   c.height = Math.round(bmp.height * s);
@@ -48,7 +50,7 @@ const polygonArea = (pts) =>
 
 // Photo prise à la main : on isole la page (si elle se détache du fond), on la redresse
 // et on retire les ombres, comme le fait le scanner. Sinon, on garde l'image telle quelle.
-export function preparePage(canvas) {
+export function preparePage(canvas, maxSide = OCR_MAX_SIDE) {
   try {
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     let img = ctx.getImageData(0, 0, canvas.width, canvas.height);
@@ -56,7 +58,7 @@ export function preparePage(canvas) {
     if (corners) {
       const share = polygonArea(corners) / (canvas.width * canvas.height);
       if (share > 0.2 && share < 0.97) {
-        const { width, height } = outputSize(corners, OCR_MAX_SIDE);
+        const { width, height } = outputSize(corners, maxSide);
         img = warpPerspective(img, corners, width, height);
       }
     }
@@ -89,11 +91,11 @@ const quality = (data) => (data.confidence || 0) * Math.min(1, (data.text.match(
 
 // Renvoie le texte de chaque image, plus une seconde lecture du bas de l'image
 // (là où se trouve la bande MRZ), limitée aux caractères de la bande.
-export async function readImages(blobs) {
+export async function readImages(blobs, opts = {}) {
   const worker = await getWorker();
   const texts = [];
   for (const blob of blobs) {
-    let canvas = preparePage(await toCanvas(blob));
+    let canvas = preparePage(await toCanvas(blob, opts.maxSide), opts.maxSide);
     await worker.setParameters({ tessedit_char_whitelist: '', tessedit_pageseg_mode: '3', user_defined_dpi: '300' });
     let page = (await worker.recognize(canvas)).data;
     // Lecture médiocre : la photo est peut-être de côté. On essaie un quart de tour.
@@ -109,7 +111,7 @@ export async function readImages(blobs) {
     }
     texts.push(page.text);
     // Bande MRZ : utile pour les cartes et passeports, pas pour une page de courrier sans « < ».
-    const pageLike = canvas.height / canvas.width > 1.25 && !page.text.includes('<');
+    const pageLike = canvas.height / canvas.width > 1.25 && !page.text.includes('<<');
     if (pageLike) continue;
     const top = Math.round(canvas.height * 0.6);
     await worker.setParameters({ tessedit_char_whitelist: MRZ_CHARS, tessedit_pageseg_mode: '6', user_defined_dpi: '300' });
