@@ -24,6 +24,12 @@ Cahier des charges : https://claude.ai/artifact/8nLBpP7kMxvViYj1exTLhm
   - Contacts (artisans, syndic, gardien) avec appel et e-mail en un toucher.
   - Documents du logement : bail, quittance de loyer, titre de propriété, assurance habitation, taxe foncière ou d'habitation, reconnus à l'import et rangés dans le logement choisi.
   - La recherche trouve le nom du réseau, jamais un mot de passe ni un code. Tout est chiffré comme le reste du coffre. Codes QR lus avec jsQR (Apache 2.0) et fabriqués avec qrcode-generator (MIT), dans `vendor/qr`.
+- Espace « Véhicules » (accueil › Véhicules), plusieurs véhicules (pastilles pour passer de l'un à l'autre), documents visibles par les parents par défaut :
+  - Fiche du véhicule remplie depuis la photo de la carte grise marocaine : marque, modèle, immatriculation (« 12345-أ-6 », « WW 123456 »), n° de châssis (VIN, corrigé des I/O/Q impossibles), carburant, puissance fiscale, places, première mise en circulation ; propriétaire proposé comme conducteur principal s'il est du foyer. Couleur, dimension des pneus, kilométrage à la main. La photo est rangée dans les papiers du véhicule.
+  - Échéances : assurance, vignette, visite technique, carte grise, chacune avec son état (« Expire dans 11 jours ») ou « Ajouter ». Raccourcis « +3 mois », « +6 mois », « +1 an », « 31 décembre ». Un papier renouvelé marque l'ancien « Renouvelé » : il ne déclenche plus d'alerte. Le permis du conducteur principal est rappelé.
+  - Entretien et réparations : date, garage, kilométrage, montant (DH), prochain entretien (km ou date) ; dépenses de l'année et totales ; le kilométrage du véhicule avance tout seul (jamais en arrière).
+  - Achat, crédit ou leasing, contrat d'assistance, constat d'accident, procuration, autres documents.
+  - Import : carte grise, attestation d'assurance (assureur, n° de police, période, téléphone d'assistance), vignette (année → 31 décembre, montant), visite technique (centre, prochaine visite, kilométrage), facture de garage (vidange/pneus → entretien, sinon réparation ; garage, kilométrage, « Net à payer » / « Total TTC ») sont reconnus et rattachés au véhicule de même immatriculation ou châssis ; une immatriculation inconnue propose un nouveau véhicule, créé avec les données lues. La lettre arabe de la plaque est ignorée pour comparer (souvent mal lue) et affichée dans le bon ordre.
 - Scanner avec viseur en direct : « Scanner avec la caméra » filme le document ; un cadre suit ses bords pendant la visée (doré quand il est trouvé, vert quand il est stable) et la photo se prend toute seule après environ une seconde sans bouger (« Prise auto », retenu d'une fois sur l'autre ; sinon le déclencheur). Les bords trouvés sont repris pour l'écran « Ajuster les bords ». Caméra refusée ou absente : message clair, et l'appareil photo du téléphone prend le relais (toujours proposé, en meilleure définition). Détection faite sur l'appareil, sur une image réduite à 480 px environ 9 fois par seconde.
 - Comptes rendus de laboratoire (cas réel signalé) : dates avec l'année sur 2 chiffres (« 14/06/22 »), y compris quand la photo floue fait disparaître les barres juste après un libellé (« effectué le 14/0622 ») ; date de prélèvement préférée à la date d'édition et aux antériorités ; nom du laboratoire réparti sur plusieurs lignes et mêlé à sa traduction (« Laboratoire d'analyses médicales du Phare ») ; nom du patient coupé par la colonne voisine (« ABDERRA… ») rattaché au bon membre (5 lettres au moins).
 - Validation un par un : chaque fiche de l'import a son bouton « Enregistrer ce document » (les autres restent à valider), et le mode « Un par un » affiche un seul document à la fois (« Document 2 sur 5 », flèches ‹ ›) avec « Enregistrer et suivant » et « Ne pas importer ». « Tout enregistrer » reste possible dans les deux modes.
@@ -50,7 +56,7 @@ Cahier des charges : https://claude.ai/artifact/8nLBpP7kMxvViYj1exTLhm
 
 - Synchronisation entre plusieurs appareils et partage réel entre membres : les données restent sur un seul appareil pour l'instant.
 - Rappels quand l'app est fermée (il faudra un serveur).
-- Les 17 autres modules du cahier des charges.
+- Les 16 autres modules du cahier des charges.
 
 ## Sécurité, en bref
 
@@ -79,7 +85,7 @@ Pensez à télécharger régulièrement une sauvegarde (Réglages, puis Sauvegar
 ## Tests
 
 ```
-node --test tests/unit.test.mjs tests/scan.test.mjs tests/recognize.test.mjs tests/dupes.test.mjs tests/home.test.mjs   # chiffrement, dates, scanner, reconnaissance, doublons, Wi-Fi
+node --test tests/unit.test.mjs tests/scan.test.mjs tests/recognize.test.mjs tests/dupes.test.mjs tests/home.test.mjs tests/vehicles.test.mjs   # chiffrement, dates, scanner, reconnaissance, doublons, Wi-Fi, véhicules
 node tests/e2e.cjs                                    # parcours complet dans un navigateur (Playwright)
 node tests/e2e-scan.cjs                               # scanner : photo de biais → PDF de 2 pages ; viseur en direct (fausse caméra)
 node tests/e2e-fichiers.cjs                           # import, visionneuse, enregistrement et téléchargement
@@ -87,6 +93,7 @@ node tests/e2e-reconnaissance.cjs                     # faux passeport et permis
 node tests/e2e-import.cjs                             # import groupé : photos, PDF, Word, scan → 4 documents ; un par un ; dates
 node tests/e2e-sante.cjs                              # ordonnance de travers, analyses de côté → Santé, parents ajoutés, doublons
 node tests/e2e-maison.cjs                             # étiquette de box → Wi-Fi, code QR, digicode, garantie, 2 logements, quittance
+node tests/e2e-vehicules.cjs                          # carte grise → fiche, échéances, renouvellement, entretien, import rattaché par immatriculation
 npm test                                              # tout
 ```
 
@@ -108,6 +115,7 @@ Le test de bout en bout vérifie : création du coffre, ajout d'un membre, ajout
 | `js/recognize.js` | Reconnaissance : bande MRZ, mots-clés, dates, titulaire |
 | `js/dupes.js` | Doublons : empreinte du fichier, signature du texte, comparaison |
 | `js/home.js` | Maison : codes QR Wi-Fi (lecture, fabrication), étiquette de box |
+| `js/vehicles.js` | Véhicules : immatriculation, n° de châssis, carburants, montants |
 | `js/ocr.js` | Lecture du texte des images, sur l'appareil |
 | `vendor/tesseract/` | Moteur OCR Tesseract.js 7 (Apache 2.0) et modèle français |
 | `js/pdfread.js` | Lecture des PDF : texte, rendu des pages scannées, miniature |

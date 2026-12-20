@@ -13,6 +13,8 @@ const norm = (s) =>
     .replace(/[\u0300-\u036f]/g, '')
     .toUpperCase();
 
+import { BRANDS, brandLabel, cleanVin, parseAmount } from './vehicles.js';
+
 // ---------- MRZ ----------
 
 const CHAR_VALUE = (c) => {
@@ -275,7 +277,6 @@ const OTHER_KEYWORDS = [
   ['Facture', 'Achats et garanties', /\bFACTURE\b/],
   ['Contrat', 'Contrats et abonnements', /\bCONTRAT\b/],
   ['Attestation d’assurance', 'Assurances et protection sociale', /ATTESTATION D.?ASSURANCE|RESPONSABILITE CIVILE/],
-  ['Carte grise', 'Véhicules', /CERTIFICAT D.?IMMATRICULATION|CARTE GRISE/],
   ['Attestation de droits', 'Assurances et protection sociale', /ASSURANCE MALADIE|ATTESTATION DE DROITS/],
 ];
 
@@ -288,6 +289,23 @@ const HOME_KEYWORDS = [
   ['assurance_hab', 'Assurance habitation', /ASSURANCE HABITATION|MULTIRISQUE HABITATION|MULTI.RISQUES? HABITATION|ASSURANCE DE L.?HABITATION/],
   ['taxe', 'Taxe foncière', /TAXE FONCIERE|TAXES? FONCIERES|TAXE D.?HABITATION/],
 ];
+
+// Documents de véhicule : rangés dans l'espace « Véhicules ». Ordre : du plus précis au plus général.
+// ctx : il faut aussi une mention d'un véhicule (pour ne pas prendre une assurance habitation ou
+// une facture quelconque pour un document de la voiture).
+const VEH_CTX = /\bVEHICULE|\bAUTOMOBILE|IMMATRICUL|\bMATRICULE|\bVOITURE|\bCHASSIS|KILOMETRAGE|\bKMS?\b|\bMOTO\b/;
+const VEHICLE_RULES = [
+  ['vignette', 'Vignette', /\bVIGNETTE\b|TAXE SPECIALE ANNUELLE SUR LES VEHICULES|\bT\.?S\.?A\.?V\b/],
+  ['visite_technique', 'Visite technique', /VISITE TECHNIQUE|CONTROLE TECHNIQUE|CENTRE DE VISITE|PROCES.VERBAL DE VISITE/],
+  ['constat', 'Constat d’accident', /CONSTAT AMIABLE|CONSTAT D.?ACCIDENT|DECLARATION DE SINISTRE|DECLARATION D.?ACCIDENT/],
+  ['assurance_auto', 'Assurance auto', /ATTESTATION D.?ASSURANCE|CARTE VERTE|CARTE INTERNATIONALE D.?ASSURANCE|ASSURANCE AUTOMOBILE|POLICE D.?ASSURANCE|CONTRAT D.?ASSURANCE|RESPONSABILITE CIVILE/, true],
+  ['carte_grise', 'Carte grise', /CERTIFICAT D.?IMMATRICULATION|CARTE GRISE|MISE EN CIRCULATION|M\.\s?C\.? AU MAROC/],
+  ['credit', 'Crédit auto', /CREDIT AUTO|CREDIT.BAIL|LEASING|LOCATION AVEC OPTION D.?ACHAT|\bLOA\b|LOCATION LONGUE DUREE/, true],
+  ['achat', 'Achat du véhicule', /CERTIFICAT DE CESSION|DECLARATION DE CESSION|VENTE D.?UN VEHICULE|VEHICULE NEUF|BON DE COMMANDE/, true],
+];
+const SERVICE_WORDS = /VIDANGE|REVISION|ENTRETIEN|FILTRE A (?:HUILE|AIR|GASOIL|CARBURANT)|FILTRE HABITACLE|PNEUS?\b|PNEUMATIQUES?|GEOMETRIE|PARALLELISME|EQUILIBRAGE/g;
+const REPAIR_WORDS = /\bGARAGE\b|MAIN D.?OEUVRE|CARROSSERIE|\bMECANIQUE\b|PLAQUETTES|DISQUES? DE FREIN|EMBRAYAGE|AMORTISSEURS?|COURROIE|DIAGNOSTIC (?:AUTO|ELECTRONIQUE)|PIECES? DE RECHANGE|BATTERIE|ALTERNATEUR|DEMARREUR|RADIATEUR|PARE.BRISE|ECHAPPEMENT/g;
+const INSURERS = ['WAFA ASSURANCE', 'AXA', 'SANLAM', 'SAHAM', 'RMA', 'ATLANTASANAD', 'ATLANTA', 'SANAD', 'ALLIANZ', 'MAMDA', 'MCMA', 'WATANIYA', 'ZURICH', 'LA MAROCAINE VIE', 'MATU', 'AMANA', 'MAROCAINE DES ASSURANCES'];
 
 const DATE_RE = /(\d{1,2})\s?[./ -]\s?(\d{1,2})\s?[./ -]\s?((?:19|20)\d{2})/;
 
@@ -752,6 +770,221 @@ function documentDate(T, birth, now = new Date()) {
   return L.free.filter(ok).sort().pop() ?? '';
 }
 
+// ---------- Véhicules ----------
+
+// Valeur écrite après un libellé, sur la même ligne (ou la suivante si la ligne s'arrête là).
+function fieldAfter(T, re) {
+  const g = new RegExp(re.source, 'g');
+  let m;
+  while ((m = g.exec(T))) {
+    const rest = T.slice(m.index + m[0].length);
+    const nl = rest.indexOf('\n');
+    let v = (nl === -1 ? rest : rest.slice(0, nl)).replace(/^[\s:.=\-|]+/, '');
+    if (!v.trim()) {
+      const next = rest.slice(nl + 1).split('\n').find((l) => l.trim());
+      v = (next ?? '').replace(/^[\s:.=\-|]+/, '');
+    }
+    if (v.trim()) return v.trim();
+  }
+  return '';
+}
+
+// Première date après un libellé (même ligne ou suivante), séparateurs perdus compris.
+function dateNear(T, re, span = 40) {
+  const g = new RegExp(re.source, 'g');
+  let m;
+  while ((m = g.exec(T))) {
+    const chunk = T.slice(m.index + m[0].length, m.index + m[0].length + span);
+    const d = allDates(chunk)[0]?.iso || looseDate(chunk);
+    if (d) return d;
+  }
+  return '';
+}
+
+const D_PAT = '\\d{1,2}\\s?[./-]\\s?\\d{1,2}\\s?[./-]\\s?(?:\\d{4}|\\d{2})';
+const PERIOD_RE = new RegExp(`(${D_PAT})\\s*(?:AU|A|JUSQU.?AU|-|/|→|>)\\s*(${D_PAT})`);
+const VEH_ISSUE = /DATE D.?EFFET|EFFET LE|PRISE D.?EFFET|DATE DE (?:LA )?VISITE|DATE DU CONTROLE|DATE DE CONTROLE|CONTROLE EFFECTUE LE|DATE DE PAIEMENT|PAYEE? LE|DATE DE DELIVRANCE|DELIVREE? LE|MUTATION LE|DATE DE MUTATION|FACTURE (?:N[O°º]?\s*\S+\s*)?DU|DATE DE (?:LA )?FACTURE|DATE D.?INTERVENTION|DATE D.?ENTREE|DATE DU SINISTRE|DATE DE L.?ACCIDENT|DATE D.?ACHAT|DATE\s*:/;
+const VEH_EXPIRY = /DATE D.?ECHEANCE|ECHEANCE|FIN DE VALIDITE|VALABLE JUSQU.?AU|VALIDE JUSQU.?AU|EXPIR[A-Z]*|PROCHAINE VISITE|PROCHAIN CONTROLE|A REPRESENTER AVANT(?: LE)?|DATE LIMITE|FIN DE CONTRAT|DERNIERE ECHEANCE/;
+
+const MA_PLATE = /(?<!\d)(\d{1,5})\s*[|\-/]\s*([^\s|\-/\d]{1,2})?\s*[|\-/]\s*(\d{1,2})(?!\d)/;
+const LATIN_PLATE = { A: 'أ', B: 'ب', D: 'د', H: 'ه', E: 'ه', W: 'و', T: 'ط' };
+
+function plateFromText(T) {
+  const lab = fieldAfter(T, /\b(?:N[O°º]?\s*D.?IMMATRICULATION|NUMERO D.?IMMATRICULATION|IMMATRICULATION(?!\s*ANTERIEURE)|IMMATRICULEE?|MATRICULE)\b/);
+  for (const src of [lab, T]) {
+    const ww = /\bW\s?W\s*[- ]?\s*(\d{3,6})\b/.exec(src);
+    const ma = MA_PLATE.exec(src);
+    if (ma && (src === lab || /\|/.test(ma[0]) || (ma[2] && LATIN_PLATE[ma[2]]))) {
+      const letter = ma[2] && (/^[\u0621-\u064A]$/.test(ma[2]) ? ma[2] : LATIN_PLATE[ma[2]]);
+      return `${ma[1]}-${letter || '?'}-${ma[3]}`;
+    }
+    if (ww) return `WW ${ww[1]}`;
+    // Lettre arabe déplacée en fin par la lecture de droite à gauche : « 12345 | 6 | Î ».
+    const rtl = /(?<!\d)(\d{1,5})\s*\|\s*(\d{1,2})\s*\|\s*[^\s|\d]{1,2}(?!\S)/.exec(src);
+    if (rtl) return `${rtl[1]}-?-${rtl[2]}`;
+    const short = src === lab && /^(\d{1,5})\s*[|\-/]\s*(\d{1,2})(?!\d)/.exec(src);
+    if (short) return `${short[1]}-?-${short[2]}`;
+    const eu = src === lab && /\b([A-Z]{2})[ -]?(\d{3})[ -]?([A-Z]{2})\b/.exec(src);
+    if (eu) return `${eu[1]}-${eu[2]}-${eu[3]}`;
+  }
+  return '';
+}
+
+const VALUE_STOP = /^(?:TYPE|GENRE|MODELE|MARQUE|CARBURANT|ENERGIE|N[O°º]?|NUMERO|PUISSANCE|USAGE|COULEUR|PLACES|CHASSIS|DATE|NOMBRE|CYLINDREE|P\.?T\.?A\.?C|POIDS)$/;
+function valueWords(v, max = 3) {
+  const out = [];
+  for (const w of v.split(/\s+/)) {
+    if (!/^[A-Z0-9][A-Z0-9.+\-]*$/.test(w) || VALUE_STOP.test(w)) break;
+    out.push(w);
+    if (out.length >= max) break;
+  }
+  return out.join(' ');
+}
+
+const pretty = (s) => s.toLowerCase().replace(/(^|[\s-])\p{L}/gu, (c) => c.toUpperCase());
+
+// Données de la voiture lues sur la carte grise (ou une attestation d'assurance) :
+// marque, modèle, immatriculation, n° de châssis, carburant, puissance fiscale, places, mise en circulation.
+export function vehicleFromText(T) {
+  const v = {};
+  const brandField = fieldAfter(T, /\b(?:MARQUE|D\.1)\b/);
+  const brand = BRANDS.find((b) => new RegExp(`(?:^|[^A-Z])${b}(?![A-Z])`).test(brandField)) ?? BRANDS.find((b) => b.length > 2 && new RegExp(`(?:^|[^A-Z])${b}(?![A-Z])`).test(T));
+  if (brand) v.brand = brandLabel(brand);
+  let model = valueWords(fieldAfter(T, /\b(?:MODELE|DENOMINATION COMMERCIALE|TYPE COMMERCIAL|D\.3)\b/));
+  if (brand && model.startsWith(brand)) model = model.slice(brand.length).trim();
+  if (model && !/^\d+$/.test(model)) v.model = pretty(model);
+  v.plate = plateFromText(T);
+  const vinField = fieldAfter(T, /\b(?:N[O°º]?\s*(?:DU\s*|DE\s*)?CHASSIS|NUMERO DE CHASSIS|CHASSIS|V\.?I\.?N\.?|IDENTIFICATION DU VEHICULE|E\s?\.)(?=[\s:.]|$)/);
+  v.vin = cleanVin(vinField.split(/\s{2,}/)[0]) || cleanVin(vinField.replace(/\s/g, '').slice(0, 17)) || '';
+  if (!v.vin) {
+    const any = T.match(/\b[A-HJ-NPR-Z0-9]{17}\b/g)?.map(cleanVin).find(Boolean);
+    if (any) v.vin = any;
+  }
+  const fuelField = fieldAfter(T, /\b(?:TYPE (?:DE )?CARBURANT|CARBURANT|ENERGIE|SOURCE D.?ENERGIE|P\.3)\b/) || T;
+  const fuel = /\bHYBRID/.test(fuelField) ? 'hybride' : /\bELECTRIQUE\b|^EL\b/.test(fuelField) ? 'electrique' : /\bDIESEL\b|\bGASOIL\b|\bGAZOLE\b|^GO\b/.test(fuelField) ? 'diesel' : /\bESSENCE\b|^ES\b|\bSUPER\b/.test(fuelField) ? 'essence' : /\bGPL\b/.test(fuelField) ? 'gpl' : '';
+  if (fuel) v.fuel = fuel;
+  const cv = /PUISSANCE FISCALE\s*(?:\(?CV\)?)?\s*[:.]?\s*(\d{1,2})\b/.exec(T) ?? /\bP\.6\s*[:.]?\s*(\d{1,2})\b/.exec(T) ?? /\b(\d{1,2})\s*C\.?V\.?\b/.exec(T);
+  if (cv && Number(cv[1]) > 0) v.fiscalPower = cv[1];
+  const seats = /(?:NOMBRE DE PLACES|PLACES ASSISES|NB\.? DE PLACES|\bS\.1)\s*[:.]?\s*(\d{1,2})\b/.exec(T);
+  if (seats) v.seats = seats[1];
+  const genre = fieldAfter(T, /\bGENRE\b/);
+  if (/^(?:MOTO|MTL|MTT|CYCLO|SCOOT)/.test(genre)) v.category = 'moto';
+  else if (/^(?:VU|CTTE|CAMION|UTILITAIRE|TRR)/.test(genre)) v.category = 'utilitaire';
+  else if (/^(?:VP|VOITURE|VEHICULE PARTICULIER|TOURISME)/.test(genre)) v.category = 'voiture';
+  const owner = valueWords(fieldAfter(T, /\b(?:PROPRIETAIRE|TITULAIRE|NOM DU PROPRIETAIRE|C\.1)\b/), 4).replace(/\d.*$/, '').trim();
+  if (owner.length >= 3) v.ownerName = owner;
+  v.firstReg = dateNear(T, /(?:PREMIERE|1ERE|1 ERE|1RE)\s*MISE EN CIRCULATION|MISE EN CIRCULATION|DATE DE (?:1(?:ERE|RE)? |PREMIERE )IMMATRICULATION|\bB\s?\.(?=\s)/);
+  return Object.fromEntries(Object.entries(v).filter(([, x]) => x));
+}
+
+function mileageFromText(T) {
+  const m = /(?:KILOMETRAGE|KM COMPTEUR|COMPTEUR|KMS?)\s*[:.]?\s*(\d{1,3}(?:[ .]\d{3})+|\d{2,7})(?!\d)/.exec(T) ?? /(?<![\d,.])(\d{1,3}(?:[ .]\d{3})+|\d{3,7})\s*KMS?\b/.exec(T);
+  const n = m ? Number(m[1].replace(/[ .]/g, '')) : 0;
+  return n >= 10 && n < 2000000 ? n : null;
+}
+
+// Montant payé : « Net à payer », « Total TTC »… avant les libellés plus vagues (« Montant »).
+function amountFromText(T) {
+  const NUM = '\\s*(?:\\(?(?:DH|MAD|DHS)\\)?)?\\s*[:.]?\\s*(?:DH|MAD)?\\s*(\\d{1,3}(?:[ .]\\d{3})+(?:,\\d{1,2})?|\\d+(?:[,.]\\d{1,2})?)';
+  for (const lab of ['NET A PAYER|TOTAL\\s*T\\.?T\\.?C\\.?|MONTANT\\s*T\\.?T\\.?C\\.?|TOTAL A PAYER|MONTANT TOTAL|MONTANT PAYE|TOTAL GENERAL', 'MONTANT(?!\\s*H\\.?T)|TOTAL(?!\\s*H\\.?T)']) {
+    const m = new RegExp(`(?:${lab})${NUM}`).exec(T);
+    if (m) return parseAmount(m[1]);
+  }
+  return null;
+}
+
+function serviceIssuer(T, re) {
+  const line = T.split('\n').find((l) => re.test(l) && l.trim().length <= 60);
+  return line ? pretty(line.replace(/[^A-Z0-9' &-]/g, ' ').replace(/\s+/g, ' ').trim()).replace(/(?<=\S )(De|Du|Des|La|Le)(?= )/g, (w) => w.toLowerCase()).slice(0, 60) : '';
+}
+
+export function vehicleDocType(T) {
+  const rule = VEHICLE_RULES.find(([, , re, ctx]) => re.test(T) && (!ctx || VEH_CTX.test(T)));
+  if (rule) return { type: rule[0], label: rule[1] };
+  const service = new Set(T.match(SERVICE_WORDS) ?? []).size;
+  const repair = new Set(T.match(REPAIR_WORDS) ?? []).size;
+  const ctx = VEH_CTX.test(T);
+  if (service && (ctx || repair) && /VIDANGE|REVISION|ENTRETIEN|PNEU/.test(T)) return { type: 'entretien', label: /VIDANGE/.test(T) ? 'Vidange' : /PNEU/.test(T) ? 'Pneus' : /REVISION/.test(T) ? 'Révision' : 'Entretien' };
+  if (repair + service >= 2 || (repair && ctx)) return { type: 'reparation', label: 'Réparation' };
+  return null;
+}
+
+function analyzeVehicle(T, kind, members) {
+  const { type, label } = kind;
+  const today = new Date().toISOString().slice(0, 10);
+  let issueDate = '';
+  let expiryDate = '';
+  const period = PERIOD_RE.exec(T);
+  if (period && ['assurance_auto', 'credit', 'assistance', 'vignette'].includes(type)) {
+    const a = allDates(period[1])[0]?.iso || looseDate(period[1]);
+    const b = allDates(period[2])[0]?.iso || looseDate(period[2]);
+    if (a && b && b > a) [issueDate, expiryDate] = [a, b];
+  }
+  issueDate ||= dateNear(T, VEH_ISSUE);
+  expiryDate ||= dateNear(T, VEH_EXPIRY);
+  if (type === 'vignette') {
+    const y = /\b(?:ANNEE|EXERCICE|PERIODE|VIGNETTE|TSAV)\s*:?\s*(20\d{2})\b/.exec(T)?.[1] ?? issueDate.slice(0, 4);
+    if (y && !expiryDate) expiryDate = `${y}-12-31`;
+  }
+  if (['entretien', 'reparation', 'constat', 'achat'].includes(type)) {
+    issueDate ||= documentDate(T, '');
+    if (type !== 'entretien') expiryDate = '';
+  }
+  if (issueDate > today && type !== 'credit') issueDate = '';
+  if (issueDate && expiryDate && expiryDate < issueDate) [issueDate, expiryDate] = [expiryDate, issueDate];
+  const vehicle = vehicleFromText(T);
+  let issuer = '';
+  let number = '';
+  const extra = {};
+  if (['assurance_auto', 'constat', 'assistance'].includes(type)) {
+    issuer = INSURERS.find((n) => new RegExp(`\\b${n}\\b`).test(T)) ?? '';
+    issuer = issuer ? (issuer.length <= 4 ? issuer : pretty(issuer)) : '';
+    number = /(?:N[O°º]?\s*(?:DE\s*)?POLICE|POLICE\s*N[O°º]?|N[O°º]?\s*(?:DE\s*)?CONTRAT|CONTRAT\s*N[O°º]?|ATTESTATION\s*N[O°º]|N[O°º]?\s*(?:DE\s*)?SINISTRE)\s*[:.]?\s*([A-Z0-9][A-Z0-9/-]{3,20})/.exec(T)?.[1] ?? '';
+    const tel = /ASSISTANCE[^\n]{0,60}?((?:\+212|00212|0)[\s.]?[5-8](?:[\s.]?\d{2}){4})/.exec(T);
+    if (tel) extra.phone = tel[1].replace(/\s+/g, ' ');
+  }
+  if (type === 'visite_technique') issuer = serviceIssuer(T, /CENTRE|DEKRA|SGS|SALAMA|AUTOBILAN|VISITE TECHNIQUE/);
+  if (type === 'visite_technique') {
+    const km = mileageFromText(T);
+    if (km) extra.km = km;
+  }
+  if (['entretien', 'reparation'].includes(type)) {
+    issuer = serviceIssuer(T, /\bGARAGE\b|\bAUTO\b|CENTRE|MECANIQUE|CARROSSERIE|NORAUTO|SPEEDY|MIDAS|PNEU/);
+    const km = mileageFromText(T);
+    if (km) extra.km = km;
+  }
+  if (['entretien', 'reparation', 'vignette', 'achat'].includes(type)) {
+    const amount = amountFromText(T);
+    if (amount) extra.amount = amount;
+  }
+  if (type === 'carte_grise') {
+    const cg = /\bN[O°º]?\s*(?:DE LA CARTE|D.?ORDRE|DE SERIE)\s*[:.]?\s*([A-Z0-9]{5,15})\b/.exec(T);
+    if (cg) number = cg[1];
+  }
+  if (type === 'vignette') number = /\b(?:REFERENCE|REF|QUITTANCE|RECU)\s*(?:N[O°º]?|DE PAIEMENT)?\s*[:.]?\s*([A-Z0-9-]{5,24})/.exec(T)?.[1] ?? '';
+  let titleHint = label;
+  if (type === 'assurance_auto' && issuer) titleHint = `Assurance – ${issuer}`;
+  if (type === 'vignette' && expiryDate) titleHint = `Vignette ${expiryDate.slice(0, 4)}`;
+  if (type === 'visite_technique' && issueDate) titleHint = `Visite technique ${issueDate.slice(0, 4)}`;
+  return {
+    type,
+    module: 'vehicules',
+    confidence: 'probable',
+    source: 'texte',
+    titleHint,
+    number,
+    issuer,
+    holderName: '',
+    issueDate,
+    expiryDate,
+    ownerId: null,
+    vehicle,
+    // Propriétaire lu sur la carte grise : proposé comme conducteur principal s'il est du foyer.
+    driverId: vehicle.ownerName ? matchMember(members, { givenNames: pretty(vehicle.ownerName) }) : null,
+    extra,
+  };
+}
+
 // ---------- Titulaire ----------
 
 const tokens = (s) => norm(s).split(/[^A-Z]+/).filter((t) => t.length >= 2);
@@ -826,6 +1059,11 @@ export function analyzeTexts(texts, members = []) {
       ownerId: matchMember(members, { givenNames: mrz.givenNames, surname: mrz.surname }),
     };
   }
+
+  // Documents de véhicule (carte grise, assurance, vignette, visite technique, garage…).
+  const veh = vehicleDocType(T);
+  const homeHit = HOME_KEYWORDS.some(([, , re]) => re.test(T));
+  if (veh && !homeHit) return analyzeVehicle(T, veh, members);
 
   // Documents du logement (bail, quittance, titre de propriété, assurance, taxe foncière).
   const home = HOME_KEYWORDS.find(([, , re]) => re.test(T));

@@ -1,13 +1,13 @@
 // Liste des modules prévus par le cahier des charges.
-// Actifs : « Identité et papiers », « Santé » et « Maison » ; les autres sont annoncés.
+// Actifs : « Identité et papiers », « Santé », « Maison » et « Véhicules » ; les autres sont annoncés.
 
 export const MODULES = [
   { id: 'identite', name: 'Identité et papiers', enabled: true },
   { id: 'sante', name: 'Santé', enabled: true },
   { id: 'maison', name: 'Maison', enabled: true },
+  { id: 'vehicules', name: 'Véhicules', enabled: true },
   { id: 'assurances', name: 'Assurances et protection sociale', enabled: false },
   { id: 'contrats', name: 'Contrats et abonnements', enabled: false },
-  { id: 'vehicules', name: 'Véhicules', enabled: false },
   { id: 'garanties', name: 'Achats et garanties', enabled: false },
   { id: 'contacts', name: 'Contacts utiles et adresses', enabled: false },
   { id: 'agenda', name: 'Agenda', enabled: false },
@@ -96,6 +96,34 @@ export const ENERGIES = [
 
 export const homeTypeOf = (id) => HOME_TYPES.find((t) => t.id === id);
 
+// Véhicules : papiers (avec échéances), entretien et réparations, achat, crédit et sinistres.
+// Chaque document est rattaché à un véhicule (fiche : marque, modèle, immatriculation…).
+export const VEHICLE_TYPES = [
+  { id: 'carte_grise', label: 'Carte grise', section: 'papiers' },
+  { id: 'assurance_auto', label: 'Assurance auto (attestation, carte verte)', section: 'papiers' },
+  { id: 'vignette', label: 'Vignette (taxe annuelle)', section: 'papiers' },
+  { id: 'visite_technique', label: 'Visite technique', section: 'papiers' },
+  { id: 'procuration', label: 'Procuration, autorisation de conduire', section: 'papiers' },
+  { id: 'entretien', label: 'Entretien (vidange, révision, pneus…)', section: 'entretien' },
+  { id: 'reparation', label: 'Réparation, facture de garage', section: 'entretien' },
+  { id: 'achat', label: 'Achat du véhicule (facture, acte de vente)', section: 'contrats' },
+  { id: 'credit', label: 'Crédit auto, leasing', section: 'contrats' },
+  { id: 'assistance', label: 'Contrat d’assistance, extension de garantie', section: 'contrats' },
+  { id: 'constat', label: 'Constat d’accident, sinistre', section: 'contrats' },
+  { id: 'vehicule_autre', label: 'Autre document du véhicule', section: 'contrats' },
+];
+
+export const VEHICLE_SECTIONS = [
+  { id: 'papiers', label: 'Papiers du véhicule' },
+  { id: 'entretien', label: 'Entretien et réparations' },
+  { id: 'contrats', label: 'Achat, crédit, assistance et sinistres' },
+];
+
+// Papiers suivis sur la fiche du véhicule, avec leur échéance.
+export const VEHICLE_KEY_PAPERS = ['assurance_auto', 'vignette', 'visite_technique', 'carte_grise'];
+
+export const vehicleTypeOf = (id) => VEHICLE_TYPES.find((t) => t.id === id);
+
 // Spécialités médicales, pour classer les documents de santé.
 export const SPECIALTIES = [
   { id: 'generale', label: 'Médecine générale' },
@@ -127,11 +155,12 @@ export function specialtyLabel(id) {
   return SPECIALTIES.find((x) => x.id === id)?.label ?? '';
 }
 
-export const TYPES_BY_MODULE = { identite: ID_TYPES, sante: HEALTH_TYPES, maison: HOME_TYPES };
+export const TYPES_BY_MODULE = { identite: ID_TYPES, sante: HEALTH_TYPES, maison: HOME_TYPES, vehicules: VEHICLE_TYPES };
 
 export function moduleOfType(type) {
   if (HEALTH_TYPES.some((t) => t.id === type)) return 'sante';
   if (HOME_TYPES.some((t) => t.id === type)) return 'maison';
+  if (VEHICLE_TYPES.some((t) => t.id === type)) return 'vehicules';
   return 'identite';
 }
 
@@ -169,7 +198,7 @@ export const BUILTIN_GROUPS = {
 };
 
 export function typeLabel(id) {
-  return [...ID_TYPES, ...HEALTH_TYPES, ...HOME_TYPES].find((t) => t.id === id)?.label ?? 'Document';
+  return [...ID_TYPES, ...HEALTH_TYPES, ...HOME_TYPES, ...VEHICLE_TYPES].find((t) => t.id === id)?.label ?? 'Document';
 }
 
 export function roleLabel(id) {

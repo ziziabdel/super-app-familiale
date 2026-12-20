@@ -1,10 +1,11 @@
 import * as C from './crypto.js';
 import * as S from './store.js';
-import { MODULES, ID_TYPES, HEALTH_TYPES, HOME_TYPES, HOME_SECTIONS, CODE_KINDS, ENERGIES, homeTypeOf, ROLES, RELATIONS, BUILTIN_GROUPS, typeLabel, roleLabel, relationLabel, moduleOfType, SPECIALTIES, specialtyLabel } from './modules.js';
+import { MODULES, ID_TYPES, HEALTH_TYPES, HOME_TYPES, HOME_SECTIONS, CODE_KINDS, ENERGIES, homeTypeOf, VEHICLE_TYPES, VEHICLE_SECTIONS, VEHICLE_KEY_PAPERS, vehicleTypeOf, ROLES, RELATIONS, BUILTIN_GROUPS, typeLabel, roleLabel, relationLabel, moduleOfType, SPECIALTIES, specialtyLabel } from './modules.js';
 import { parseWifi, parseWifiLabel, wifiString, qrSvg, decodeQrFromImage, SECURITY_LABELS } from './home.js';
+import { plateKey, plateText, cleanVin, FUELS, CATEGORIES, vehicleDefaultName, formatAmount, formatKm, parseAmount } from './vehicles.js';
 import { expiryStatus, describeExpiry, formatDateFR, todayISO } from './dates.js';
 import { openScanner } from './scanner.js';
-import { analyzeTexts } from './recognize.js';
+import { analyzeTexts, vehicleFromText } from './recognize.js';
 import { readImages, ocrSupported } from './ocr.js';
 import { sha256, textSignature, findDuplicate } from './dupes.js';
 import { readPdf, renderPdfPages } from './pdfread.js';
@@ -32,6 +33,8 @@ const state = {
   docs: new Map(),
   homes: new Map(), // logements (espace Maison)
   homeId: '', // logement affiché dans l'espace Maison
+  vehicles: new Map(), // véhicules (espace Véhicules)
+  vehicleId: '', // véhicule affiché dans l'espace Véhicules
   viewAs: '',
   lastActivity: Date.now(),
   urls: [],
@@ -145,12 +148,15 @@ const ICON = {
   qr: svg('<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4v-3"/>'),
   copy: svg('<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>'),
   mail: svg('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>'),
+  car: svg('<path d="M5 17h14M3 13l2-5a2 2 0 0 1 2-1.4h10A2 2 0 0 1 19 8l2 5v4a1 1 0 0 1-1 1h-1.5M3 13v4a1 1 0 0 0 1 1h1.5M3 13h18"/><circle cx="7.5" cy="17" r="1.8"/><circle cx="16.5" cy="17" r="1.8"/>'),
+  wrench: svg('<path d="M14.5 6.5a4 4 0 0 0 5 5L21 13l-8 8-3-3 8-8M14.5 6.5 13 5a4 4 0 0 0-5 5L3 15l3 3 5-5"/>'),
+  gauge: svg('<path d="M4 18a9 9 0 1 1 16 0"/><path d="m12 14 4-5"/><circle cx="12" cy="14" r="1.3" fill="currentColor"/>'),
 };
 
 // ---------- Données ----------
 
 function collection(kind) {
-  return { member: state.members, group: state.groups, doc: state.docs, home: state.homes }[kind] ?? null;
+  return { member: state.members, group: state.groups, doc: state.docs, home: state.homes, vehicle: state.vehicles }[kind] ?? null;
 }
 
 async function save(obj) {
@@ -171,6 +177,7 @@ async function loadAll() {
   state.groups.clear();
   state.docs.clear();
   state.homes.clear();
+  state.vehicles.clear();
   state.settings = null;
   for (const rec of await S.allRecords()) {
     const obj = await C.decryptJSON(state.dek, rec.iv, rec.ct);
@@ -187,6 +194,8 @@ function lock(message) {
   state.docs.clear();
   state.homes.clear();
   state.homeId = '';
+  state.vehicles.clear();
+  state.vehicleId = '';
   state.viewAs = '';
   revokeUrls();
   // replaceState ne déclenche pas « hashchange » : un seul affichage, rien n'est effacé.
@@ -207,9 +216,10 @@ const groups = () => {
 };
 const memberName = (id) => state.members.get(id)?.name ?? 'Inconnu';
 const groupName = (id) => state.groups.get(id)?.name ?? 'Moi seul';
-const moduleIcon = (id) => (id === 'sante' ? ICON.health : id === 'maison' ? ICON.home : ICON.id);
+const moduleIcon = (id) => (id === 'sante' ? ICON.health : id === 'maison' ? ICON.home : id === 'vehicules' ? ICON.car : ICON.id);
 const isHealth = (type) => moduleOfType(type) === 'sante';
 const isHome = (type) => moduleOfType(type) === 'maison';
+const isVehicle = (type) => moduleOfType(type) === 'vehicules';
 const adminId = () => members().find((m) => m.role === 'admin')?.id ?? members()[0]?.id;
 const homes = () => [...state.homes.values()].sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.name.localeCompare(b.name, 'fr'));
 const homeName = (id) => state.homes.get(id)?.name ?? homes()[0]?.name ?? 'Logement';
@@ -225,10 +235,48 @@ async function ensureHome() {
 }
 const NEW_PERSON = '__new';
 
+const vehicles = () => [...state.vehicles.values()].sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.name.localeCompare(b.name, 'fr'));
+const vehicleName = (id) => state.vehicles.get(id)?.name ?? vehicles()[0]?.name ?? 'Véhicule';
+// Véhicule d'un document : celui choisi, ou le premier si le sien a été supprimé.
+const vehicleOf = (doc) => (state.vehicles.has(doc.vehicleId) ? doc.vehicleId : vehicles()[0]?.id);
+const NEW_VEHICLE = '__newveh';
+
+// Véhicule correspondant aux données lues (même immatriculation ou même n° de châssis).
+function findVehicle(info = {}) {
+  const key = plateKey(info.plate);
+  const vin = cleanVin(info.vin ?? '');
+  return vehicles().find((v) => (key && plateKey(v.plate) === key) || (vin && cleanVin(v.vin ?? '') === vin))?.id ?? null;
+}
+
+// Crée un véhicule à partir des données lues (ou « Ma voiture » s'il n'y en a aucune).
+async function createVehicle(info = {}, name = '') {
+  const v = { id: uid(), kind: 'vehicle', createdAt: new Date().toISOString(), category: 'voiture', driverId: '', ...vehicleData(info) };
+  v.name = name.trim() || vehicleDefaultName(v);
+  await save(v);
+  return v.id;
+}
+async function ensureVehicle() {
+  return vehicles()[0]?.id ?? createVehicle();
+}
+
+const VEHICLE_FIELDS = ['brand', 'model', 'plate', 'vin', 'fuel', 'fiscalPower', 'seats', 'category', 'firstReg', 'color', 'tyres', 'mileage', 'mileageDate'];
+const vehicleData = (info) => Object.fromEntries(VEHICLE_FIELDS.filter((k) => info[k] !== undefined && info[k] !== '' && info[k] !== null).map((k) => [k, info[k]]));
+
+// Complète la fiche avec ce qui manque (jamais d'écrasement de ce que l'utilisateur a saisi) ;
+// le kilométrage n'avance que s'il est plus grand.
+async function enrichVehicle(id, info = {}, km = null, kmDate = '') {
+  const v = state.vehicles.get(id);
+  if (!v) return;
+  const next = { ...v };
+  for (const [k, val] of Object.entries(vehicleData(info))) if (!next[k] || (k === 'plate' && /\?/.test(next[k]))) next[k] = val;
+  if (km && km > Number(next.mileage || 0)) Object.assign(next, { mileage: km, mileageDate: kmDate || todayISO() });
+  if (JSON.stringify(next) !== JSON.stringify(v)) await save(next);
+}
+
 // Liste des types, rangés par espace : le type choisi décide de l'espace du document.
 function typeOptions(selected) {
   const opts = (list) => list.map((t) => `<option value="${esc(t.id)}" ${t.id === selected ? 'selected' : ''}>${esc(t.label)}</option>`).join('');
-  return `<optgroup label="Identité et papiers">${opts(ID_TYPES)}</optgroup><optgroup label="Santé">${opts(HEALTH_TYPES)}</optgroup><optgroup label="Maison">${opts(HOME_TYPES.filter((t) => t.doc))}</optgroup>`;
+  return `<optgroup label="Identité et papiers">${opts(ID_TYPES)}</optgroup><optgroup label="Santé">${opts(HEALTH_TYPES)}</optgroup><optgroup label="Maison">${opts(HOME_TYPES.filter((t) => t.doc))}</optgroup><optgroup label="Véhicules">${opts(VEHICLE_TYPES)}</optgroup>`;
 }
 
 // Choix de la personne concernée, avec la possibilité d'en ajouter une nouvelle au foyer.
@@ -287,11 +335,20 @@ function canSee(doc, memberId) {
 }
 
 function docTitle(doc) {
-  return doc.title?.trim() || typeLabel(doc.type);
+  // Véhicules : intitulé court (« Assurance auto » plutôt que « Assurance auto (attestation, carte verte) »).
+  return doc.title?.trim() || (doc.module === 'vehicules' ? typeLabel(doc.type).replace(/ \(.*\)$/, '') : typeLabel(doc.type));
 }
 
 function docStatus(doc) {
+  if (isReplaced(doc)) return { level: 'replaced', days: null };
   return expiryStatus(doc.expiryDate, state.settings?.warnDays ?? 90);
+}
+
+// Papier de véhicule renouvelé (assurance, vignette, visite…) : l'ancien ne déclenche plus d'alerte.
+function isReplaced(doc) {
+  if (doc.module !== 'vehicules' || !doc.expiryDate || !['assurance_auto', 'vignette', 'visite_technique', 'carte_grise', 'procuration', 'assistance'].includes(doc.type)) return false;
+  const v = vehicleOf(doc);
+  return [...state.docs.values()].some((d) => d !== doc && d.module === 'vehicules' && d.type === doc.type && vehicleOf(d) === v && d.expiryDate > doc.expiryDate);
 }
 
 function alerts() {
@@ -302,8 +359,8 @@ function alerts() {
 }
 
 function badge(st) {
-  const cls = { expired: 'bad', soon: 'warn', ok: 'good', none: 'muted' }[st.level];
-  return `<span class="badge ${cls}">${esc(describeExpiry(st))}</span>`;
+  const cls = { expired: 'bad', soon: 'warn', ok: 'good', none: 'muted', replaced: 'muted' }[st.level];
+  return `<span class="badge ${cls}">${esc(st.level === 'replaced' ? 'Renouvelé' : describeExpiry(st))}</span>`;
 }
 
 function avatar(member) {
@@ -318,6 +375,7 @@ function avatar(member) {
 
 function docCard(doc) {
   if (doc.module === 'maison') return homeCard(doc, { withHome: state.homes.size > 1 });
+  if (doc.module === 'vehicules') return vehicleCard(doc, { withVehicle: true });
   return `<a class="card doc-card" href="#/doc/${esc(doc.id)}">
     <span class="doc-icon">${doc.module === 'sante' ? ICON.health : ICON.file}</span>
     <span class="doc-main"><strong>${esc(docTitle(doc))}</strong><small>${[memberName(doc.ownerId), doc.module === 'sante' ? specialtyLabel(doc.specialty) || formatDateFR(doc.issueDate) : groupName(doc.visibility)].filter(Boolean).map(esc).join(' · ')}</small></span>
@@ -329,14 +387,16 @@ function searchDocs(query) {
   const q = norm(query).trim();
   if (!q) return [];
   return [...state.docs.values()].filter((doc) =>
-    norm([docTitle(doc), typeLabel(doc.type), specialtyLabel(doc.specialty), doc.number, doc.issuer, doc.notes, memberName(doc.ownerId), ...homeSearchText(doc)].join(' ')).includes(q),
+    norm([docTitle(doc), typeLabel(doc.type), specialtyLabel(doc.specialty), doc.number, doc.issuer, doc.notes, memberName(doc.ownerId), ...homeSearchText(doc), ...vehicleSearchText(doc)].join(' ')).includes(q),
   );
 }
 
 // ---------- Mise en page ----------
 
 // Écran de l'espace Maison (pour ne pas allumer « Papiers » dans la barre du bas).
-const inMaison = (route) => route.startsWith('#/module/maison') || route.startsWith('#/maison') || state.docs.get(route.split('/')[2]?.split('?')[0])?.module === 'maison';
+// (idem pour l'espace Véhicules).
+const inMaison = (route) =>
+  /^#\/(?:module\/maison|maison|module\/vehicules|vehicules)/.test(route) || ['maison', 'vehicules'].includes(state.docs.get(route.split('/')[2]?.split('?')[0])?.module);
 
 function shell(title, content, { back } = {}) {
   const route = location.hash || '#/';
@@ -1105,6 +1165,8 @@ function viewDocForm(id, params) {
         notes: f.get('notes').trim(),
         files: kept,
       };
+      // Document de véhicule saisi ici : rattaché au véhicule affiché (créé s'il n'y en a aucun).
+      if (isVehicle(obj.type) && !state.vehicles.has(obj.vehicleId)) obj.vehicleId = state.vehicles.has(state.vehicleId) ? state.vehicleId : await ensureVehicle();
       await save(obj);
       toast('Document enregistré.', 'success');
       go(`#/doc/${obj.id}`);
@@ -1389,7 +1451,18 @@ function viewSettings() {
 // ---------- Import groupé avec analyse automatique ----------
 
 // File d'attente gardée en mémoire tant que l'écran d'import est ouvert.
-const importer = { items: [], running: false, visibility: null, decisions: new Map(), step: false, cursor: 0, saved: 0, modules: new Set() };
+const importer = { items: [], running: false, visibility: null, decisions: new Map(), step: false, cursor: 0, saved: 0, modules: new Set(), newVehicles: new Map() };
+
+// Véhicule proposé pour un document importé : celui de même immatriculation (ou châssis) ;
+// une immatriculation inconnue = un nouveau véhicule ; sinon le véhicule affiché.
+function guessVehicle(info = {}) {
+  const found = findVehicle(info);
+  if (found) return found;
+  const list = vehicles();
+  if (!list.length) return NEW_VEHICLE;
+  if (plateKey(info.plate) || cleanVin(info.vin ?? '')) return list.find((v) => !plateKey(v.plate) && !cleanVin(v.vin ?? ''))?.id ?? NEW_VEHICLE;
+  return state.vehicles.has(state.vehicleId) ? state.vehicleId : list[0].id;
+}
 
 // Nom lu sur le document (clé commune aux documents d'une même personne).
 const readNameKey = (item) => (item.result?.holderName ? norm(item.result.holderName).trim() : '');
@@ -1417,6 +1490,14 @@ function importDefaults(item) {
     expiryDate: r?.expiryDate ?? '',
     title: r?.titleHint ?? (r ? '' : base.slice(0, 80)),
     homeId: state.homes.has(state.homeId) ? state.homeId : (homes()[0]?.id ?? ''),
+    vehicleId: guessVehicle(r?.vehicle),
+    vehicleInfo: r?.vehicle ?? {},
+    newVehicleName: r?.vehicle ? vehicleDefaultName(r.vehicle) : '',
+    newPlate: r?.vehicle?.plate ?? '',
+    km: r?.extra?.km ?? '',
+    amount: r?.extra?.amount ?? '',
+    extra: r?.extra ?? {},
+    driverId: r?.driverId ?? '',
   };
   // Choix déjà fait pour ce nom sur un autre document de l'import : on l'applique.
   const d = importer.decisions.get(readNameKey(item));
@@ -1475,6 +1556,19 @@ function importSummary(item) {
   const f = item.fields;
   if (item.status !== 'done' || !f) return '';
   const health = isHealth(f.type);
+  if (isVehicle(f.type)) {
+    const svc = vehicleTypeOf(f.type)?.section === 'entretien';
+    return [
+      ['Type', typeLabel(f.type)],
+      ['Véhicule', f.vehicleId === NEW_VEHICLE ? `${f.newVehicleName || 'Nouveau véhicule'} (à créer)` : vehicleName(f.vehicleId)],
+      ['Immatriculation', plateText(f.vehicleInfo?.plate)],
+      [svc ? 'Date' : 'Début, délivré le', formatDateFR(f.issueDate)],
+      ...(svc ? [['Kilométrage', formatKm(f.km)], ['Montant', formatAmount(parseAmount(f.amount))]] : [['Échéance', formatDateFR(f.expiryDate)]]),
+      [svc ? 'Garage' : 'Organisme', f.issuer],
+    ]
+      .map(([k, v]) => `<span class="viewer-fact${v ? '' : ' empty'}"><small>${esc(k)}</small>${esc(v || 'non trouvé')}</span>`)
+      .join('');
+  }
   if (isHome(f.type)) {
     return [
       ['Type', typeLabel(f.type)],
@@ -1556,7 +1650,8 @@ function importReason(item) {
   if (!item.result) return box('warn', 'Du texte a été lu, mais je n’ai pas reconnu le type de document. Choisissez-le dans la liste « Type » et complétez les informations.', retry + rescan);
   const r = item.result;
   const missing = [];
-  if (!r.ownerId && !r.holderName && r.module !== 'maison') missing.push('la personne concernée');
+  if (!r.ownerId && !r.holderName && r.module !== 'maison' && r.module !== 'vehicules') missing.push('la personne concernée');
+  if (['assurance_auto', 'vignette', 'visite_technique'].includes(r.type) && !r.expiryDate) missing.push('la date d’échéance');
   if (r.module === 'sante' && !r.issueDate) missing.push('la date du document');
   if (r.module === 'sante' && !r.issuer) missing.push('le médecin ou l’établissement');
   if (r.module !== 'sante' && ['cni', 'passeport', 'permis', 'sejour'].includes(r.type) && !r.expiryDate) missing.push('la date d’expiration');
@@ -1571,6 +1666,36 @@ function homeSelect(f) {
     ? list.map((h) => `<option value="${esc(h.id)}" ${h.id === f.homeId ? 'selected' : ''}>${esc(h.name)}</option>`).join('')
     : '<option value="">Résidence principale</option>';
   return `<label>Logement<select data-f="homeId">${opts}</select></label>`;
+}
+
+// Véhicule d'un document importé, ou nouveau véhicule (avec les données lues sur le document).
+function vehicleSelect(f) {
+  const isNew = f.vehicleId === NEW_VEHICLE;
+  const opts = vehicles()
+    .map((v) => `<option value="${esc(v.id)}" ${v.id === f.vehicleId ? 'selected' : ''}>${esc(v.name)}${v.plate ? ` (${esc(plateText(v.plate))})` : ''}</option>`)
+    .join('');
+  const info = f.vehicleInfo ?? {};
+  const read = [info.fuel && FUELS.find((x) => x.id === info.fuel)?.label, info.fiscalPower && `${info.fiscalPower} CV`, info.vin && `châssis ${info.vin}`, info.firstReg && `mise en circulation ${formatDateFR(info.firstReg)}`].filter(Boolean);
+  return `<label>Véhicule<select data-f="vehicleId">${opts}<option value="${NEW_VEHICLE}" ${isNew ? 'selected' : ''}>+ Nouveau véhicule…</option></select></label>
+    <div class="new-person" ${isNew ? '' : 'hidden'}>
+      <label>Nom du véhicule<input data-f="newVehicleName" value="${esc(f.newVehicleName)}" maxlength="50" placeholder="Ex. : Dacia Logan"></label>
+      <label>Immatriculation<input data-f="newPlate" value="${esc(plateText(f.newPlate))}" maxlength="24" autocomplete="off" dir="ltr" placeholder="Ex. : 12345-أ-6"></label>
+      <p class="hint">${read.length ? `Lu sur le document : ${esc(read.join(' · '))}. ` : ''}La fiche du véhicule sera créée avec ces données.${/\?/.test(f.newPlate) ? ' Remplacez le « ? » par la lettre de la plaque.' : ''}</p>
+    </div>`;
+}
+
+function vehicleImportFields(f) {
+  const svc = vehicleTypeOf(f.type)?.section === 'entretien';
+  const input = (name, label, type = 'text', extra = '') => `<label>${label}<input data-f="${name}" type="${type}" value="${esc(f[name])}" ${extra}></label>`;
+  return svc
+    ? `${input('issueDate', 'Date', 'date')}
+      ${input('issuer', 'Garage', 'text', 'maxlength="80" placeholder="Facultatif"')}
+      ${input('km', 'Kilométrage', 'text', 'inputmode="numeric" maxlength="9" placeholder="Ex. : 98 450"')}
+      ${input('amount', 'Montant (DH)', 'text', 'inputmode="decimal" maxlength="12" placeholder="Ex. : 1 250"')}`
+    : `${input('issueDate', f.type === 'vignette' ? 'Payée le' : f.type === 'visite_technique' ? 'Date de la visite' : 'Début, délivré le', 'date')}
+      ${input('expiryDate', f.type === 'visite_technique' ? 'Prochaine visite avant le' : 'Échéance, fin de validité', 'date')}
+      ${input('issuer', f.type === 'assurance_auto' ? 'Assureur' : 'Organisme', 'text', 'maxlength="80" placeholder="Facultatif"')}
+      ${input('number', f.type === 'assurance_auto' ? 'N° de police' : 'Numéro, référence', 'text', 'maxlength="60" autocomplete="off"')}`;
 }
 
 function importCard(item, i) {
@@ -1594,10 +1719,12 @@ function importCard(item, i) {
         ? `<div class="imp-fields">
       <label>Type<select data-f="type">${typeOptions(f.type)}</select></label>
       ${isHealth(f.type) ? `<label>Spécialité<select data-f="specialty">${specialtyOpts}</select></label>` : ''}
-      ${f.proposal === 'ask' && !isHome(f.type) ? personProposal(f.newName, 'data-imp-person') : ''}
-      <div class="imp-person">${isHome(f.type) ? homeSelect(f) : personField('data-f', f)}</div>
+      ${f.proposal === 'ask' && !isHome(f.type) && !isVehicle(f.type) ? personProposal(f.newName, 'data-imp-person') : ''}
+      <div class="imp-person">${isHome(f.type) ? homeSelect(f) : isVehicle(f.type) ? vehicleSelect(f) : personField('data-f', f)}</div>
       ${
-        isHome(f.type)
+        isVehicle(f.type)
+          ? vehicleImportFields(f)
+          : isHome(f.type)
           ? `<label>Date du document<input data-f="issueDate" type="date" value="${esc(f.issueDate)}"></label>
       <label>Organisme, notaire, bailleur…<input data-f="issuer" value="${esc(f.issuer)}" maxlength="80" placeholder="Facultatif"></label>`
           : isHealth(f.type)
@@ -1826,6 +1953,7 @@ function viewImport(params) {
     for (const x of importer.items) if (x.thumbUrl) URL.revokeObjectURL(x.thumbUrl);
     importer.items = [];
     importer.decisions.clear();
+    importer.newVehicles.clear();
     resetSession();
     renderAll();
     toast(done ? `Import arrêté : ${done} document${done > 1 ? 's' : ''} enregistré${done > 1 ? 's' : ''}, le reste abandonné.` : 'Import annulé : rien n’a été enregistré.');
@@ -1893,7 +2021,7 @@ function viewImport(params) {
     // Personne : le choix vaut pour les autres documents au même nom.
     const others = ['ownerId', 'newName', 'newRelation'].includes(field) ? propagatePerson(item) : [];
     // Le type peut changer d'espace (champs différents) ; « Nouvelle personne » affiche ses champs.
-    if (field === 'type' || field === 'ownerId') updateCard(item);
+    if (field === 'type' || field === 'ownerId' || field === 'vehicleId') updateCard(item);
     refresh(others);
   });
   list.addEventListener('input', (e) => {
@@ -1913,11 +2041,12 @@ function viewImport(params) {
     const mods = importer.modules;
     importer.items = [];
     importer.decisions.clear();
+    importer.newVehicles.clear();
     resetSession();
     toast(`${n} document${n > 1 ? 's enregistrés' : ' enregistré'}${extra}.`, 'success');
     go(mods.size === 1 ? `#/module/${[...mods][0]}` : '#/');
   };
-  const missingPerson = (x) => !isHome(x.fields.type) && x.fields.ownerId === NEW_PERSON && (!x.fields.newName.trim() || !x.fields.newRelation);
+  const missingPerson = (x) => !isHome(x.fields.type) && !isVehicle(x.fields.type) && x.fields.ownerId === NEW_PERSON && (!x.fields.newName.trim() || !x.fields.newRelation);
   const askPerson = (x) => {
     document.getElementById(`imp-${x.id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     toast(`« ${x.file.name} » : indiquez le nom et le lien de parenté de la personne concernée.`, 'error');
@@ -1929,7 +2058,23 @@ function viewImport(params) {
     const meta = await encryptAndStore(prepared);
     const f = item.fields;
     const home = isHome(f.type);
-    const ownerId = home ? adminId() : f.ownerId === NEW_PERSON ? await ensureMember(f.newName, f.newRelation) : f.ownerId;
+    const veh = isVehicle(f.type);
+    const ownerId = home || veh ? adminId() : f.ownerId === NEW_PERSON ? await ensureMember(f.newName, f.newRelation) : f.ownerId;
+    const km = veh ? Number(String(f.km ?? '').replace(/\D/g, '')) || null : null;
+    const amount = veh ? parseAmount(f.amount) : null;
+    let vehicleId = '';
+    if (veh) {
+      const info = { ...f.vehicleInfo, plate: (f.newPlate || f.vehicleInfo?.plate || '').replace(/\u200E/g, '').trim() };
+      const sessionKey = norm(f.newVehicleName || '').trim() || '*';
+      vehicleId =
+        f.vehicleId !== NEW_VEHICLE && state.vehicles.has(f.vehicleId)
+          ? f.vehicleId
+          : findVehicle(info) ?? (state.vehicles.has(importer.newVehicles.get(sessionKey)) ? importer.newVehicles.get(sessionKey) : await createVehicle(info, f.newVehicleName));
+      if (f.vehicleId === NEW_VEHICLE) {
+        importer.newVehicles.set(sessionKey, vehicleId);
+        if (f.driverId && !state.vehicles.get(vehicleId)?.driverId) await save({ ...state.vehicles.get(vehicleId), driverId: f.driverId });
+      }
+    }
     const health = isHealth(f.type);
     importer.modules.add(moduleOfType(f.type));
     await save({
@@ -1950,7 +2095,12 @@ function viewImport(params) {
       files: [meta],
       ...(item.sig && { sig: item.sig }),
       ...(home && { homeId: state.homes.has(f.homeId) ? f.homeId : await ensureHome() }),
+      ...(veh && { vehicleId, extra: { ...(f.extra?.phone && { phone: f.extra.phone }), ...(km && { km }), ...(amount !== null && { amount }) } }),
     });
+    if (veh) {
+      await enrichVehicle(vehicleId, f.vehicleInfo, vehicleTypeOf(f.type)?.section === 'entretien' || f.type === 'visite_technique' ? km : null, f.issueDate);
+      state.vehicleId = vehicleId;
+    }
     importer.items = importer.items.filter((x) => x !== item);
     if (item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
     importer.saved++;
@@ -2584,6 +2734,527 @@ function viewHomeItem(id) {
   renderFiles(doc);
 }
 
+// ---------- Espace Véhicules ----------
+// Plusieurs véhicules (fiche : marque, modèle, immatriculation, châssis…). Chaque document
+// (carte grise, assurance, vignette, visite technique, entretien…) est rattaché à un véhicule ;
+// ses informations propres (kilométrage, montant…) sont dans « extra ».
+
+const fuelLabel = (id) => FUELS.find((x) => x.id === id)?.label ?? '';
+const categoryLabel = (id) => CATEGORIES.find((x) => x.id === id)?.label ?? '';
+const vehicleDocs = (vid) => [...state.docs.values()].filter((d) => d.module === 'vehicules' && vehicleOf(d) === vid);
+const isService = (type) => vehicleTypeOf(type)?.section === 'entretien';
+const VEH_ICONS = { papiers: 'file', entretien: 'wrench', contrats: 'file' };
+const vehicleIcon = (type) => ICON[VEH_ICONS[vehicleTypeOf(type)?.section] ?? 'car'];
+const PAPER_SHORT = { assurance_auto: 'Assurance', vignette: 'Vignette', visite_technique: 'Visite technique', carte_grise: 'Carte grise' };
+
+function vehicleSearchText(doc) {
+  if (doc.module !== 'vehicules') return [];
+  const v = state.vehicles.get(vehicleOf(doc)) ?? {};
+  return [v.name, v.plate, v.brand, v.model, 'vehicule voiture auto'];
+}
+
+function vehicleLine(doc) {
+  const x = doc.extra ?? {};
+  if (isService(doc.type)) return [formatDateFR(doc.issueDate), formatKm(x.km), formatAmount(x.amount)];
+  if (doc.type === 'vignette' && x.amount) return [formatAmount(x.amount)];
+  return [doc.issuer, doc.expiryDate ? `Jusqu’au ${formatDateFR(doc.expiryDate)}` : formatDateFR(doc.issueDate)];
+}
+
+function vehicleCard(doc, { withVehicle = false } = {}) {
+  const line = [...vehicleLine(doc), withVehicle ? vehicleName(vehicleOf(doc)) : ''].filter(Boolean);
+  const nextKm = doc.extra?.nextKm ? `<small class="veh-next">Prochain entretien à ${esc(formatKm(doc.extra.nextKm))}</small>` : '';
+  return `<a class="card doc-card" href="#/doc/${esc(doc.id)}">
+    <span class="doc-icon">${vehicleIcon(doc.type)}</span>
+    <span class="doc-main"><strong>${esc(docTitle(doc))}</strong><small>${line.map(esc).join(' · ')}</small>${nextKm}</span>
+    ${doc.expiryDate ? badge(docStatus(doc)) : ''}
+  </a>`;
+}
+
+// Le plus récent de chaque papier (échéance la plus lointaine, sinon date la plus récente).
+function latestPaper(vid, type) {
+  return vehicleDocs(vid)
+    .filter((d) => d.type === type)
+    .sort((a, b) => (b.expiryDate || '').localeCompare(a.expiryDate || '') || (b.issueDate || '').localeCompare(a.issueDate || ''))[0];
+}
+
+function vehicleFacts(v) {
+  const row = (label, value) => (value ? `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>` : '');
+  const driver = state.members.has(v.driverId) ? memberName(v.driverId) : '';
+  return `${row('Catégorie', categoryLabel(v.category))}${row('Marque', v.brand)}${row('Modèle', v.model)}${row('Immatriculation', plateText(v.plate))}${row('N° de châssis (VIN)', v.vin)}${row('Carburant', fuelLabel(v.fuel))}${row('Puissance fiscale', v.fiscalPower ? `${v.fiscalPower} CV` : '')}${row('Nombre de places', v.seats)}${row('Première mise en circulation', formatDateFR(v.firstReg))}${row('Couleur', v.color)}${row('Dimension des pneus', v.tyres)}${row('Kilométrage', v.mileage ? `${formatKm(v.mileage)}${v.mileageDate ? ` (au ${formatDateFR(v.mileageDate)})` : ''}` : '')}${row('Conducteur principal', driver)}${row('Notes', v.notes)}`;
+}
+
+function viewVehicules() {
+  const list = vehicles();
+  if (!list.length) {
+    shell(
+      'Véhicules',
+      `<div class="empty-state veh-empty">
+        <span class="veh-empty-icon">${ICON.car}</span>
+        <p>Ajoutez votre premier véhicule.</p>
+        <p class="muted">Photographiez la carte grise : marque, modèle, immatriculation, n° de châssis, carburant et puissance sont remplis tout seuls. Ensuite, l’app vous prévient avant la fin de l’assurance, de la vignette et de la visite technique.</p>
+        <div class="actions center"><a class="btn primary" href="#/vehicules/new?scan=1">${ICON.camera}<span>Scanner la carte grise</span></a><a class="btn" href="#/vehicules/new">Saisir à la main</a></div>
+      </div>`,
+      { back: '#/' },
+    );
+    return;
+  }
+  const v = list.find((x) => x.id === state.vehicleId) ?? list[0];
+  state.vehicleId = v.id;
+  const docs = vehicleDocs(v.id);
+  const chips =
+    list.length > 1
+      ? `<div class="chips" role="group" aria-label="Véhicule">${list
+          .map((x) => `<button type="button" class="chip ${x.id === v.id ? 'on' : ''}" data-veh="${esc(x.id)}" aria-pressed="${x.id === v.id}">${esc(x.name)}</button>`)
+          .join('')}</div>`
+      : '';
+  const add = (type) => `#/vehicules/doc/new?type=${type}&veh=${esc(v.id)}`;
+  const papers = VEHICLE_KEY_PAPERS.map((type) => {
+    const d = latestPaper(v.id, type);
+    if (!d) return `<a class="veh-paper missing" href="${add(type)}"><strong>${esc(PAPER_SHORT[type])}</strong><small>${ICON.plus}<span>Ajouter</span></small></a>`;
+    const st = docStatus(d);
+    const when = d.expiryDate ? `Jusqu’au ${formatDateFR(d.expiryDate)}` : type === 'carte_grise' ? 'Enregistrée' : formatDateFR(d.issueDate) || 'Enregistrée';
+    return `<a class="veh-paper ${st.level}" href="#/doc/${esc(d.id)}"><strong>${esc(PAPER_SHORT[type])}</strong><small>${esc(when)}</small>${d.expiryDate ? badge(st) : ''}</a>`;
+  }).join('');
+  const permis = state.members.has(v.driverId) ? [...state.docs.values()].filter((d) => d.type === 'permis' && d.ownerId === v.driverId).sort((a, b) => (b.expiryDate || '').localeCompare(a.expiryDate || ''))[0] : null;
+  const year = new Date().getFullYear();
+  const spent = (filter) => docs.filter((d) => isService(d.type) && filter(d)).reduce((t, d) => t + (Number(d.extra?.amount) || 0), 0);
+  const sections = VEHICLE_SECTIONS.map((sec) => {
+    const items = docs
+      .filter((d) => vehicleTypeOf(d.type)?.section === sec.id)
+      .sort((a, b) => (b.issueDate || b.createdAt || '').localeCompare(a.issueDate || a.createdAt || ''));
+    if (!items.length) return '';
+    const total = sec.id === 'entretien' ? spent(() => true) : 0;
+    const thisYear = sec.id === 'entretien' ? spent((d) => (d.issueDate || '').startsWith(String(year))) : 0;
+    const sum = total ? `<p class="veh-spent">Dépenses ${year} : <strong>${esc(formatAmount(thisYear) || '0 DH')}</strong> · depuis le début : ${esc(formatAmount(total))}</p>` : '';
+    return `<section><h2>${esc(sec.label)} <span class="count-pill">${items.length}</span></h2>${sum}<div class="list">${items.map((d) => vehicleCard(d)).join('')}</div></section>`;
+  }).join('');
+  const bm = [v.brand, v.model].filter(Boolean).join(' ');
+  const sub = [plateText(v.plate), bm !== v.name ? bm : '', fuelLabel(v.fuel), v.mileage ? formatKm(v.mileage) : ''].filter(Boolean);
+  shell(
+    'Véhicules',
+    `
+    ${chips}
+    <div class="home-head veh-head">
+      <span class="doc-icon">${ICON.car}</span>
+      <div><strong>${esc(v.name)}</strong>${sub.length ? `<small>${sub.map(esc).join(' · ')}</small>` : ''}</div>
+      <a class="btn small" href="#/vehicules/${esc(v.id)}/edit">Modifier la fiche</a>
+    </div>
+    <details class="card veh-facts">
+      <summary>Données du véhicule</summary>
+      <dl>${vehicleFacts(v) || '<dt>Fiche</dt><dd>Rien de renseigné : scannez la carte grise depuis « Modifier la fiche ».</dd>'}</dl>
+    </details>
+    <section>
+      <h2>Échéances</h2>
+      <div class="veh-papers">${papers}</div>
+      ${permis ? `<p class="veh-permis">${ICON.id}<a href="#/doc/${esc(permis.id)}">Permis de conduire de ${esc(memberName(v.driverId))}</a>${badge(docStatus(permis))}</p>` : ''}
+    </section>
+    <section>
+      <h2>Ajouter</h2>
+      <div class="actions"><a class="btn primary" href="#/import?scan=1">${ICON.camera}<span>Scanner un document</span></a><a class="btn" href="#/import">${ICON.upload}<span>Importer</span></a></div>
+      <p class="hint">Carte grise, assurance, vignette, visite technique, facture de garage : le type, le véhicule, les dates, le kilométrage et le montant sont lus automatiquement.</p>
+      <div class="home-adds">
+        <a class="home-add" href="${add('entretien')}">${ICON.wrench}<span>Entretien</span></a>
+        <a class="home-add" href="${add('reparation')}">${ICON.wrench}<span>Réparation</span></a>
+        <a class="home-add" href="${add('assurance_auto')}">${ICON.file}<span>Assurance</span></a>
+        <a class="home-add" href="${add('vehicule_autre')}">${ICON.plus}<span>Autre</span></a>
+      </div>
+      <p class="manual-link left"><a href="#/vehicules/new">Ajouter un autre véhicule</a></p>
+    </section>
+    ${sections || `<div class="empty-state"><p>Aucun document pour « ${esc(v.name)} ».</p><p class="muted">Commencez par l’assurance, la vignette et la visite technique : l’app vous préviendra avant leur échéance.</p></div>`}
+  `,
+    { back: '#/' },
+  );
+  app.querySelector('.chips')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-veh]');
+    if (!b) return;
+    state.vehicleId = b.dataset.veh;
+    render();
+  });
+}
+
+// Fiche du véhicule : saisie à la main ou lecture de la carte grise.
+function viewVehicleForm(id, params) {
+  const existing = id ? state.vehicles.get(id) : null;
+  if (id && !existing) return go('#/module/vehicules');
+  const v = existing ? { ...existing } : { category: 'voiture', driverId: adminId() ?? '' };
+  let scanned = null; // { file, result } : la photo de la carte grise, rangée dans les papiers
+  const opt = (list, sel, empty = '') => `${empty ? `<option value="">${esc(empty)}</option>` : ''}${list.map((o) => `<option value="${esc(o.id)}" ${o.id === sel ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}`;
+  const field = (name, label, attrs = '', ph = '') => `<label>${label}<input name="${name}" value="${esc(name === 'plate' ? plateText(v.plate) : v[name] ?? '')}" placeholder="${esc(ph)}" ${attrs}></label>`;
+  const count = existing ? vehicleDocs(existing.id).length : 0;
+  shell(
+    existing ? `Fiche : ${existing.name}` : 'Nouveau véhicule',
+    `
+    <form id="veh-form" class="form card" novalidate>
+      <div class="wifi-scan">
+        <p>${ICON.camera}<span>Photographiez la carte grise (le côté avec la marque et le n° de châssis, puis l’autre côté si besoin) : les données de la voiture sont remplies toutes seules.</span></p>
+        <div class="wifi-scan-actions">
+          <label class="btn primary file-btn">${ICON.camera}<span>Scanner la carte grise</span><input type="file" accept="image/*" capture="environment" data-cg-scan aria-label="Scanner la carte grise"></label>
+          <label class="btn small file-btn">Choisir une photo<input type="file" accept="image/*,application/pdf" data-cg-scan aria-label="Choisir une photo de la carte grise"></label>
+        </div>
+        <p class="wifi-scan-msg" role="status" hidden></p>
+      </div>
+      <label>Catégorie<select name="category">${opt(CATEGORIES, v.category)}</select></label>
+      ${field('brand', 'Marque', 'maxlength="40" autocomplete="off"', 'Ex. : Dacia')}
+      ${field('model', 'Modèle', 'maxlength="40" autocomplete="off"', 'Ex. : Logan')}
+      ${field('plate', 'Immatriculation', 'maxlength="24" autocomplete="off" autocapitalize="characters" dir="ltr"', 'Ex. : 12345-أ-6 ou WW 123456')}
+      <p class="hint">Recopiez la lettre arabe de la plaque (ou son équivalent : A, B, D, H, W…).</p>
+      ${field('name', 'Nom affiché (facultatif)', 'maxlength="50"', 'Ex. : Voiture de Sara')}
+      ${field('vin', 'N° de châssis (VIN, 17 caractères)', 'maxlength="20" autocomplete="off" autocapitalize="characters" spellcheck="false"')}
+      <label>Carburant<select name="fuel">${opt(FUELS, v.fuel, 'Non précisé')}</select></label>
+      ${field('fiscalPower', 'Puissance fiscale (CV)', 'inputmode="numeric" maxlength="3"')}
+      ${field('seats', 'Nombre de places', 'inputmode="numeric" maxlength="2"')}
+      <label>Première mise en circulation<input name="firstReg" type="date" value="${esc(v.firstReg ?? '')}"></label>
+      ${field('color', 'Couleur (facultatif)', 'maxlength="30"')}
+      ${field('tyres', 'Dimension des pneus (facultatif)', 'maxlength="30" autocomplete="off"', 'Ex. : 185/65 R15 (écrite sur le pneu)')}
+      ${field('mileage', 'Kilométrage actuel', 'inputmode="numeric" maxlength="9"', 'Ex. : 98 450')}
+      <label>Conducteur principal<select name="driverId"><option value="">Personne en particulier</option>${members().map((m) => `<option value="${esc(m.id)}" ${m.id === v.driverId ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
+      <label>Notes<textarea name="notes" rows="2" maxlength="1000">${esc(v.notes ?? '')}</textarea></label>
+      <label class="check" id="cg-keep" hidden><input type="checkbox" name="keepScan" checked> Ranger aussi la photo dans les papiers (carte grise)</label>
+      <div class="actions"><button class="btn primary" type="submit">Enregistrer</button>${existing ? `<button class="btn danger" type="button" data-del-veh>Supprimer ce véhicule</button>` : ''}</div>
+      ${existing ? `<p class="hint">${count} document${count > 1 ? 's' : ''} rattaché${count > 1 ? 's' : ''} à ce véhicule.</p>` : ''}
+    </form>
+  `,
+    { back: '#/module/vehicules' },
+  );
+  const form = document.getElementById('veh-form');
+  const say = (text, cls) => {
+    const msg = form.querySelector('.wifi-scan-msg');
+    msg.hidden = false;
+    msg.className = `wifi-scan-msg ${cls}`;
+    msg.innerHTML = text;
+  };
+  form.addEventListener('change', async (e) => {
+    if (!e.target.matches('[data-cg-scan]')) return;
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!ocrSupported()) return say('Cet appareil ne permet pas la lecture automatique : remplissez la fiche vous-même.', 'bad');
+    say('<span class="spinner tiny" aria-hidden="true"></span> Lecture de la carte grise…', '');
+    let info = {};
+    let result = null;
+    try {
+      const texts = /pdf/i.test(file.type) ? await readPdf(file).then((p) => (p.text ? [p.text] : readImages(p.images))) : await readImages([file]);
+      const all = texts.join('\n');
+      // Texte en majuscules sans accents, comme pour la reconnaissance des documents.
+      info = vehicleFromText(norm(all).toUpperCase());
+      result = analyzeTexts(texts, members());
+    } catch (err) {
+      console.warn('Carte grise', err);
+    }
+    const filled = [];
+    const labels = { brand: 'marque', model: 'modèle', plate: 'immatriculation', vin: 'châssis', fuel: 'carburant', fiscalPower: 'puissance', seats: 'places', firstReg: 'mise en circulation', category: 'catégorie' };
+    for (const [k, label] of Object.entries(labels)) {
+      const el = form.elements[k];
+      if (!info[k] || !el) continue;
+      if (el.value && k !== 'category') continue;
+      el.value = k === 'plate' ? plateText(info[k]) : info[k];
+      filled.push(label);
+    }
+    if (info.ownerName && !existing) {
+      const m = members().find((x) => norm(x.name).split(/\s+/).some((t) => t.length > 2 && norm(info.ownerName).includes(t)));
+      if (m) form.elements.driverId.value = m.id;
+    }
+    if (!filled.length) return say('Je n’ai rien pu lire sur cette photo. Prenez la carte grise bien à plat, de près, sans reflet (le côté avec « Marque » et « N° du châssis »), ou remplissez la fiche vous-même.', 'bad');
+    scanned = { file, result: result?.module === 'vehicules' ? result : null };
+    document.getElementById('cg-keep').hidden = false;
+    say(`Lu sur la carte grise : ${esc(filled.join(', '))}. <strong>Vérifiez chaque champ</strong>${/\?/.test(form.elements.plate.value) ? ' et remplacez le « ? » de l’immatriculation par la lettre de la plaque' : ''}.${filled.length < 5 ? ' Photographiez l’autre côté pour compléter.' : ''}`, filled.length < 5 ? 'warn' : 'ok');
+  });
+  form.addEventListener('click', async (e) => {
+    if (!e.target.closest('[data-del-veh]')) return;
+    if (count) return toast(`« ${existing.name} » a ${count} document${count > 1 ? 's' : ''} : supprimez-les ou rattachez-les à un autre véhicule d’abord.`, 'error');
+    if (!confirm(`Supprimer le véhicule « ${existing.name} » ?`)) return;
+    await remove(existing);
+    if (state.vehicleId === existing.id) state.vehicleId = '';
+    toast('Véhicule supprimé.');
+    go('#/module/vehicules');
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData(form);
+    const get = (k) => String(f.get(k) ?? '').trim();
+    const vin = get('vin').toUpperCase().replace(/\s/g, '');
+    if (vin && vin.length !== 17) return toast('Le n° de châssis compte 17 caractères (lettres et chiffres) : vérifiez-le, ou laissez-le vide.', 'error');
+    const obj = {
+      ...(existing ?? { id: uid(), kind: 'vehicle', createdAt: new Date().toISOString() }),
+      category: get('category') || 'voiture',
+      brand: get('brand'),
+      model: get('model'),
+      plate: get('plate').replace(/\u200E/g, ''),
+      vin,
+      fuel: get('fuel'),
+      fiscalPower: get('fiscalPower').replace(/\D/g, ''),
+      seats: get('seats').replace(/\D/g, ''),
+      firstReg: get('firstReg'),
+      color: get('color'),
+      tyres: get('tyres'),
+      driverId: get('driverId'),
+      notes: get('notes'),
+    };
+    const km = Number(get('mileage').replace(/\D/g, '')) || '';
+    if (km !== Number(existing?.mileage || '')) Object.assign(obj, { mileage: km, mileageDate: km ? todayISO() : '' });
+    obj.name = get('name') || (existing && existing.name !== vehicleDefaultName(existing) ? existing.name : vehicleDefaultName(obj));
+    if (!obj.brand && !obj.model && !obj.plate && !get('name')) return toast('Indiquez au moins la marque, le modèle, l’immatriculation ou un nom.', 'error');
+    const btn = form.querySelector('[type=submit]');
+    setBusy(btn, true, 'Enregistrement…');
+    try {
+      await save(obj);
+      if (scanned && f.get('keepScan')) {
+        const meta = await encryptAndStore(await prepareFile(scanned.file));
+        const r = scanned.result ?? {};
+        await save({
+          id: uid(), kind: 'doc', module: 'vehicules', type: 'carte_grise', createdAt: new Date().toISOString(),
+          vehicleId: obj.id, ownerId: adminId(), specialty: '', title: '', number: r.type === 'carte_grise' ? r.number ?? '' : '', issuer: '',
+          issueDate: r.type === 'carte_grise' ? r.issueDate ?? '' : '', expiryDate: r.type === 'carte_grise' ? r.expiryDate ?? '' : '',
+          visibility: GROUP_IDS.parents, notes: '', files: [meta], extra: {},
+        });
+      }
+    } catch (err) {
+      console.error(err);
+      setBusy(btn, false);
+      return toast('Impossible d’enregistrer le véhicule.', 'error');
+    }
+    state.vehicleId = obj.id;
+    toast(existing ? 'Fiche enregistrée.' : `« ${obj.name} » ajouté.`, 'success');
+    go('#/module/vehicules');
+  });
+  if (params?.get('scan') === '1') {
+    history.replaceState(null, '', '#/vehicules/new');
+    form.querySelector('[data-cg-scan][capture]')?.click();
+  }
+}
+
+// Champs propres à chaque type de document de véhicule.
+function vehicleDocFields(d) {
+  const x = d.extra;
+  const date = (name, label, after = '') => `<div class="warranty"><label>${label}<input name="${name}" type="date" value="${esc(d[name] ?? '')}"></label>${after}</div>`;
+  const text = (name, label, ph = '', attrs = '') => `<label>${label}<input name="${name}" value="${esc(d[name] ?? '')}" maxlength="80" placeholder="${esc(ph)}" ${attrs}></label>`;
+  const xtext = (name, label, ph = '', attrs = '') => `<label>${label}<input name="x-${name}" value="${esc(x[name] ?? '')}" maxlength="20" placeholder="${esc(ph)}" ${attrs}></label>`;
+  const title = (label, ph, req = false) => `<label>${label}<input name="title" maxlength="80" value="${esc(d.title ?? '')}" placeholder="${esc(ph)}" ${req ? 'required' : ''}></label>`;
+  const plus = (months, label) => `<button type="button" class="btn small" data-add-months="${months}">${label}</button>`;
+  const km = xtext('km', 'Kilométrage', 'Ex. : 98 450', 'inputmode="numeric"');
+  const amount = (label = 'Montant (DH)') => xtext('amount', label, 'Ex. : 1 250', 'inputmode="decimal"');
+  const phone = xtext('phone', 'Assistance, dépannage (téléphone)', '', 'type="tel" autocomplete="off"');
+  switch (d.type) {
+    case 'carte_grise':
+      return `${text('number', 'N° de la carte grise (facultatif)', '', 'autocomplete="off"')}
+        ${date('issueDate', 'Délivrée le (ou date de mutation)')}
+        ${date('expiryDate', 'Fin de validité (si indiquée)')}`;
+    case 'assurance_auto':
+      return `${text('issuer', 'Assureur', 'Ex. : Wafa Assurance, AXA, RMA')}
+        ${text('number', 'N° de police', '', 'autocomplete="off"')}
+        ${date('issueDate', 'Début')}
+        ${date('expiryDate', 'Fin de validité', `<span class="veh-plus">${plus(3, '+3 mois')}${plus(6, '+6 mois')}${plus(12, '+1 an')}</span>`)}
+        ${phone}`;
+    case 'vignette':
+      return `${date('issueDate', 'Payée le')}
+        ${date('expiryDate', 'Valable jusqu’au', '<button type="button" class="btn small" data-dec31>31 décembre</button>')}
+        ${amount()}
+        ${text('number', 'Référence de paiement (facultatif)', '', 'autocomplete="off"')}`;
+    case 'visite_technique':
+      return `${text('issuer', 'Centre de visite', 'Ex. : Centre Salama, Dekra')}
+        ${date('issueDate', 'Date de la visite')}
+        ${date('expiryDate', 'Prochaine visite avant le', plus(12, '+1 an'))}
+        ${km}`;
+    case 'procuration':
+      return `${title('Au profit de (facultatif)', 'Ex. : Sara Dupont')}
+        ${text('issuer', 'Établie par, légalisée à (facultatif)')}
+        ${date('issueDate', 'Date')}
+        ${date('expiryDate', 'Valable jusqu’au (facultatif)')}`;
+    case 'entretien':
+      return `${title('Intervention', 'Ex. : Vidange, révision, pneus', true)}
+        ${text('issuer', 'Garage (facultatif)')}
+        ${date('issueDate', 'Date')}
+        ${km}
+        ${amount()}
+        ${xtext('nextKm', 'Prochain entretien à (km, facultatif)', 'Ex. : 108 000', 'inputmode="numeric"')}
+        ${date('expiryDate', 'Prochain entretien avant le (facultatif)', plus(12, '+1 an'))}`;
+    case 'reparation':
+      return `${title('Réparation', 'Ex. : Freins, embrayage, carrosserie', true)}
+        ${text('issuer', 'Garage (facultatif)')}
+        ${date('issueDate', 'Date')}
+        ${km}
+        ${amount()}`;
+    case 'achat':
+      return `${text('issuer', 'Vendeur (concession, particulier)')}
+        ${date('issueDate', 'Date d’achat')}
+        ${amount('Prix (DH)')}
+        ${km}`;
+    case 'credit':
+      return `${text('issuer', 'Organisme', 'Ex. : Wafasalaf, Sofac')}
+        ${text('number', 'N° de contrat', '', 'autocomplete="off"')}
+        ${date('issueDate', 'Début')}
+        ${date('expiryDate', 'Dernière échéance')}
+        ${amount('Mensualité (DH)')}`;
+    case 'assistance':
+      return `${text('issuer', 'Organisme')}
+        ${text('number', 'N° de contrat', '', 'autocomplete="off"')}
+        ${date('issueDate', 'Début')}
+        ${date('expiryDate', 'Fin', plus(12, '+1 an'))}
+        ${phone}`;
+    case 'constat':
+      return `${date('issueDate', 'Date de l’accident')}
+        ${text('issuer', 'Assureur')}
+        ${text('number', 'N° de sinistre (facultatif)', '', 'autocomplete="off"')}
+        <p class="hint">Décrivez ce qui s’est passé dans les notes, et ajoutez les photos et le constat après l’enregistrement.</p>`;
+    default:
+      return `${title('Intitulé', typeLabel(d.type))}
+        ${text('issuer', 'Organisme (facultatif)')}
+        ${text('number', 'Référence (facultatif)', '', 'autocomplete="off"')}
+        ${date('issueDate', 'Date du document')}
+        ${date('expiryDate', 'Échéance (facultatif)')}`;
+  }
+}
+
+const VEH_KEEP = { assurance_auto: ['phone'], assistance: ['phone'], vignette: ['amount'], visite_technique: ['km'], entretien: ['km', 'amount', 'nextKm'], reparation: ['km', 'amount'], achat: ['amount', 'km'], credit: ['amount'] };
+
+function viewVehicleDocForm(id, params) {
+  const existing = id ? state.docs.get(id) : null;
+  if (id && (!existing || existing.module !== 'vehicules')) return go('#/module/vehicules');
+  if (!state.vehicles.size) {
+    ensureVehicle().then(render);
+    return;
+  }
+  const type0 = existing?.type ?? (vehicleTypeOf(params.get('type')) ? params.get('type') : 'entretien');
+  const d = existing
+    ? { ...existing, vehicleId: vehicleOf(existing), extra: { ...(existing.extra ?? {}) } }
+    : { type: type0, vehicleId: state.vehicles.has(params.get('veh')) ? params.get('veh') : state.vehicles.has(state.vehicleId) ? state.vehicleId : vehicles()[0].id, title: '', number: '', issuer: '', issueDate: type0 === 'entretien' || type0 === 'reparation' ? todayISO() : '', expiryDate: '', notes: '', visibility: GROUP_IDS.parents, extra: {} };
+  shell(
+    existing ? `Modifier « ${docTitle(existing)} »` : `Ajouter : ${vehicleTypeOf(d.type).label.replace(/ \(.*\)$/, '')}`,
+    `
+    <form id="veh-doc-form" class="form card" novalidate>
+      <label>Type<select name="type">${VEHICLE_TYPES.map((t) => `<option value="${t.id}" ${t.id === d.type ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select></label>
+      ${state.vehicles.size > 1 ? `<label>Véhicule<select name="vehicleId">${vehicles().map((v) => `<option value="${esc(v.id)}" ${v.id === d.vehicleId ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></label>` : ''}
+      <div id="veh-fields" class="form-group"></div>
+      <label>Visible par<select name="visibility">${groups().map((g) => `<option value="${esc(g.id)}" ${g.id === d.visibility ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label>
+      <label>Notes<textarea name="notes" rows="3" maxlength="1000">${esc(d.notes ?? '')}</textarea></label>
+      ${existing ? '' : '<p class="hint">Ajoutez la photo ou le PDF après l’enregistrement, ou passez par « Importer » : les informations sont alors lues automatiquement.</p>'}
+      <div class="actions"><button class="btn primary" type="submit">Enregistrer</button></div>
+    </form>
+  `,
+    { back: existing ? `#/doc/${esc(existing.id)}` : '#/module/vehicules' },
+  );
+  const form = document.getElementById('veh-doc-form');
+  const box = document.getElementById('veh-fields');
+  const collect = () => {
+    for (const el of box.querySelectorAll('input, select, textarea')) {
+      if (!el.name) continue;
+      if (el.name.startsWith('x-')) d.extra[el.name.slice(2)] = el.value;
+      else d[el.name] = el.value;
+    }
+  };
+  const draw = () => (box.innerHTML = vehicleDocFields(d));
+  draw();
+  form.elements.type.addEventListener('change', (e) => {
+    collect();
+    d.type = e.target.value;
+    draw();
+  });
+  form.elements.vehicleId?.addEventListener('change', (e) => (d.vehicleId = e.target.value));
+  box.addEventListener('click', (e) => {
+    const m = e.target.closest('[data-add-months]');
+    if (m) {
+      const from = form.elements.issueDate?.value || todayISO();
+      const t = new Date(`${from}T12:00:00`);
+      t.setMonth(t.getMonth() + Number(m.dataset.addMonths));
+      // Une assurance du 1er janvier au 31 décembre : la veille du même jour.
+      if (d.type === 'assurance_auto' || d.type === 'assistance') t.setDate(t.getDate() - 1);
+      form.elements.expiryDate.value = t.toISOString().slice(0, 10);
+      return;
+    }
+    if (e.target.closest('[data-dec31]')) {
+      const y = (form.elements.issueDate.value || todayISO()).slice(0, 4);
+      form.elements.expiryDate.value = `${y}-12-31`;
+    }
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    collect();
+    const num = (s) => Number(String(s ?? '').replace(/\D/g, '')) || null;
+    if (['entretien', 'reparation'].includes(d.type) && !String(d.title ?? '').trim()) return toast('Indiquez l’intervention (ex. : Vidange).', 'error');
+    const x = d.extra;
+    const clean = { phone: String(x.phone ?? '').trim(), km: num(x.km), nextKm: num(x.nextKm), amount: parseAmount(x.amount) };
+    const extra = Object.fromEntries((VEH_KEEP[d.type] ?? []).filter((k) => clean[k] !== null && clean[k] !== '').map((k) => [k, clean[k]]));
+    const doc = {
+      ...(existing ?? { id: uid(), kind: 'doc', createdAt: new Date().toISOString(), files: [] }),
+      module: 'vehicules',
+      type: d.type,
+      vehicleId: d.vehicleId,
+      ownerId: existing?.ownerId ?? adminId(),
+      specialty: '',
+      title: String(d.title ?? '').trim(),
+      number: String(d.number ?? '').trim(),
+      issuer: String(d.issuer ?? '').trim(),
+      issueDate: d.issueDate ?? '',
+      expiryDate: d.expiryDate ?? '',
+      visibility: form.elements.visibility.value,
+      notes: form.elements.notes.value.trim(),
+      extra,
+    };
+    await save(doc);
+    if (extra.km) await enrichVehicle(doc.vehicleId, {}, extra.km, doc.issueDate);
+    state.vehicleId = doc.vehicleId;
+    toast('Enregistré.', 'success');
+    go(`#/doc/${doc.id}`);
+  });
+}
+
+function viewVehicleDoc(id) {
+  const doc = state.docs.get(id);
+  const x = doc.extra ?? {};
+  const row = (label, value) => (value ? `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>` : '');
+  const tel = (label, n) => (n ? `<dt>${esc(label)}</dt><dd><a href="tel:${esc(n.replace(/[^\d+]/g, ''))}">${ICON.phone}<span>${esc(n)}</span></a></dd>` : '');
+  const L = {
+    carte_grise: ['Délivrée le', 'Fin de validité', 'N° de la carte grise', ''],
+    assurance_auto: ['Début', 'Fin de validité', 'N° de police', 'Assureur'],
+    vignette: ['Payée le', 'Valable jusqu’au', 'Référence de paiement', ''],
+    visite_technique: ['Date de la visite', 'Prochaine visite avant le', 'Référence', 'Centre de visite'],
+    procuration: ['Date', 'Valable jusqu’au', 'Référence', 'Établie par'],
+    entretien: ['Date', 'Prochain entretien avant le', 'Référence', 'Garage'],
+    reparation: ['Date', 'Échéance', 'Référence', 'Garage'],
+    achat: ['Date d’achat', 'Échéance', 'Référence', 'Vendeur'],
+    credit: ['Début', 'Dernière échéance', 'N° de contrat', 'Organisme'],
+    assistance: ['Début', 'Fin', 'N° de contrat', 'Organisme'],
+    constat: ['Date de l’accident', 'Échéance', 'N° de sinistre', 'Assureur'],
+  }[doc.type] ?? ['Date du document', 'Échéance', 'Référence', 'Organisme'];
+  const v = state.vehicles.get(vehicleOf(doc));
+  shell(
+    docTitle(doc),
+    `
+    <div class="card detail">
+      <div class="detail-head"><span class="doc-icon">${vehicleIcon(doc.type)}</span><div><strong>${esc(v?.name ?? 'Véhicule')}${v?.plate ? ` · ${esc(plateText(v.plate))}` : ''}</strong><small>${esc(typeLabel(doc.type))}</small></div>${doc.expiryDate ? badge(docStatus(doc)) : ''}</div>
+      ${isReplaced(doc) ? '<p class="hint">Un document plus récent du même type a été enregistré : celui-ci ne déclenche plus d’alerte.</p>' : ''}
+      <dl>
+        ${row(L[3] || 'Organisme', doc.issuer)}
+        ${row(L[2], doc.number)}
+        ${row(L[0], formatDateFR(doc.issueDate))}
+        ${row(L[1], formatDateFR(doc.expiryDate))}
+        ${row('Kilométrage', formatKm(x.km))}
+        ${row(doc.type === 'credit' ? 'Mensualité' : doc.type === 'achat' ? 'Prix' : 'Montant', formatAmount(x.amount))}
+        ${row('Prochain entretien à', formatKm(x.nextKm))}
+        ${tel('Assistance, dépannage', x.phone)}
+        ${row('Visible par', groupName(doc.visibility))}
+        ${row('Notes', doc.notes)}
+      </dl>
+    </div>
+    <section>
+      <div class="section-head">
+        <h2>Fichiers${doc.files?.length ? ` <span class="count-pill">${doc.files.length}</span>` : ''}</h2>
+        <label class="btn small file-btn">${ICON.plus}<span>Ajouter</span><input type="file" id="add-files" accept="${FILE_ACCEPT}" multiple aria-label="Ajouter des photos ou des fichiers"></label>
+      </div>
+      <div class="files" id="files">${doc.files?.length ? doc.files.map((f) => `<div class="file-slot" data-file="${esc(f.id)}"><span class="muted">Déchiffrement…</span></div>`).join('') : `<p class="empty">${isService(doc.type) ? 'Ajoutez la photo de la facture du garage.' : doc.type === 'constat' ? 'Ajoutez le constat et les photos de l’accident.' : 'Ajoutez la photo ou le PDF du document.'}</p>`}</div>
+      <div id="all-files-action"></div>
+    </section>
+    <div class="actions">
+      <a class="btn primary" href="#/vehicules/doc/${esc(doc.id)}/edit">Modifier</a>
+      <button class="btn danger" data-action="delete-doc" data-id="${esc(doc.id)}">Supprimer</button>
+    </div>
+  `,
+    { back: '#/module/vehicules' },
+  );
+  document.getElementById('add-files').addEventListener('change', (e) => addFilesToDoc(doc, [...e.target.files]));
+  renderFiles(doc);
+}
+
 // ---------- Sauvegarde ----------
 
 async function exportBackup() {
@@ -2733,6 +3404,11 @@ async function render() {
   const p = path.split('/').filter(Boolean);
   if (p.length === 0) return viewHome();
   if (p[0] === 'module' && p[1] === 'maison') return viewMaison();
+  if (p[0] === 'module' && p[1] === 'vehicules') return viewVehicules();
+  if (p[0] === 'vehicules' && p[1] === 'new') return viewVehicleForm(null, params);
+  if (p[0] === 'vehicules' && p[1] === 'doc' && p[2] === 'new') return viewVehicleDocForm(null, params);
+  if (p[0] === 'vehicules' && p[1] === 'doc' && p[3] === 'edit') return viewVehicleDocForm(p[2], params);
+  if (p[0] === 'vehicules' && p[2] === 'edit') return viewVehicleForm(p[1], params);
   if (p[0] === 'module') return viewModule(p[1]);
   if (p[0] === 'maison' && p[1] === 'logements') return viewHomes();
   if (p[0] === 'maison' && p[1] === 'new') return viewHomeForm(null, params);
@@ -2741,6 +3417,7 @@ async function render() {
   if (p[0] === 'doc' && p[1] === 'new') return viewDocForm(null, params);
   if (p[0] === 'doc' && p[2] === 'edit') return viewDocForm(p[1], params);
   if (p[0] === 'doc' && state.docs.get(p[1])?.module === 'maison') return viewHomeItem(p[1]);
+  if (p[0] === 'doc' && state.docs.get(p[1])?.module === 'vehicules') return viewVehicleDoc(p[1]);
   if (p[0] === 'doc') return viewDoc(p[1]);
   if (p[0] === 'foyer' && p[1] === 'membre') return viewMemberForm(p[2] === 'new' ? null : p[2]);
   if (p[0] === 'foyer' && p[1] === 'groupe') return viewGroupForm(p[2] === 'new' ? null : p[2]);
